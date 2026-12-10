@@ -13,7 +13,7 @@ cards.register(llm)
 context = LLMContext(messages, tools=cards.tools_schema())
 ```
 
-> Private preview. Not yet released.
+> Early release (0.x): APIs may change before 1.0.
 
 Needs Pipecat 1.15 or later; tested with v1.16.0. Maintained by Autessa.
 
@@ -24,8 +24,8 @@ Needs Pipecat 1.15 or later; tested with v1.16.0. Maintained by Autessa.
    Today, install from GitHub, Autessa packages first. The repos are private for now, so you need read access to them. Sign in first: `gh auth login`, then `gh auth setup-git`.
 
    ```bash
-   pip install "autessa-core @ git+https://github.com/Autessa-Inc/autessa-python@fb6330ddea51fd46ed372a4de748519784acd7a2#subdirectory=packages/autessa-core"
-   pip install "autessa-cards @ git+https://github.com/Autessa-Inc/autessa-python@fb6330ddea51fd46ed372a4de748519784acd7a2#subdirectory=packages/autessa-cards"
+   pip install "autessa-core @ git+https://github.com/Autessa-Inc/autessa-python@ee1d934b1b671804c17448053ea91095f0481833#subdirectory=packages/autessa-core"
+   pip install "autessa-cards @ git+https://github.com/Autessa-Inc/autessa-python@ee1d934b1b671804c17448053ea91095f0481833#subdirectory=packages/autessa-cards"
    pip install "pipecat-autessa-cards @ git+https://github.com/Autessa-Inc/pipecat-autessa#subdirectory=packages/pipecat-autessa-cards"
    ```
 

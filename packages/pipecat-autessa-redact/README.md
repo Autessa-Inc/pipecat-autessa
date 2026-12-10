@@ -4,7 +4,7 @@ Autessa SecurePass for [Pipecat](https://github.com/pipecat-ai/pipecat). It reco
 the bot on separate channels, and when the call ends it redacts card numbers and other sensitive
 data from the **full** recording.
 
-> Private preview. Not yet released. Uses SecurePass chunked uploads.
+> Early release (0.x). Uses SecurePass chunked uploads.
 
 Needs Pipecat 1.15 or later; tested with v1.15.0 and v1.16.0. Maintained by Autessa.
 
@@ -15,8 +15,8 @@ Needs Pipecat 1.15 or later; tested with v1.15.0 and v1.16.0. Maintained by Aute
    Today, install from GitHub, Autessa packages first. The repos are private for now, so you need read access to them. Sign in first: `gh auth login`, then `gh auth setup-git`.
 
    ```bash
-   pip install "autessa-core @ git+https://github.com/Autessa-Inc/autessa-python@fb6330ddea51fd46ed372a4de748519784acd7a2#subdirectory=packages/autessa-core"
-   pip install "autessa-redact @ git+https://github.com/Autessa-Inc/autessa-python@fb6330ddea51fd46ed372a4de748519784acd7a2#subdirectory=packages/autessa-redact"
+   pip install "autessa-core @ git+https://github.com/Autessa-Inc/autessa-python@ee1d934b1b671804c17448053ea91095f0481833#subdirectory=packages/autessa-core"
+   pip install "autessa-redact @ git+https://github.com/Autessa-Inc/autessa-python@ee1d934b1b671804c17448053ea91095f0481833#subdirectory=packages/autessa-redact"
    pip install "pipecat-autessa-redact @ git+https://github.com/Autessa-Inc/pipecat-autessa#subdirectory=packages/pipecat-autessa-redact"
    ```
 

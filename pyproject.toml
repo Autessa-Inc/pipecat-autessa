@@ -18,12 +18,12 @@ pipecat-autessa-phone = { workspace = true }
 pipecat-autessa-evals = { workspace = true }
 pipecat-autessa-cards = { workspace = true }
 # Until the Autessa packages are on PyPI, take them from GitHub.
-autessa-core = { git = "https://github.com/Autessa-Inc/autessa-python", rev = "fb6330ddea51fd46ed372a4de748519784acd7a2", subdirectory = "packages/autessa-core" }
-autessa-evals = { git = "https://github.com/Autessa-Inc/autessa-python", rev = "fb6330ddea51fd46ed372a4de748519784acd7a2", subdirectory = "packages/autessa-evals" }
-autessa-firewall = { git = "https://github.com/Autessa-Inc/autessa-python", rev = "fb6330ddea51fd46ed372a4de748519784acd7a2", subdirectory = "packages/autessa-firewall" }
-autessa-redact = { git = "https://github.com/Autessa-Inc/autessa-python", rev = "fb6330ddea51fd46ed372a4de748519784acd7a2", subdirectory = "packages/autessa-redact" }
-autessa-phone = { git = "https://github.com/Autessa-Inc/autessa-python", rev = "fb6330ddea51fd46ed372a4de748519784acd7a2", subdirectory = "packages/autessa-phone" }
-autessa-cards = { git = "https://github.com/Autessa-Inc/autessa-python", rev = "fb6330ddea51fd46ed372a4de748519784acd7a2", subdirectory = "packages/autessa-cards" }
+autessa-core = { git = "https://github.com/Autessa-Inc/autessa-python", rev = "ee1d934b1b671804c17448053ea91095f0481833", subdirectory = "packages/autessa-core" }
+autessa-evals = { git = "https://github.com/Autessa-Inc/autessa-python", rev = "ee1d934b1b671804c17448053ea91095f0481833", subdirectory = "packages/autessa-evals" }
+autessa-firewall = { git = "https://github.com/Autessa-Inc/autessa-python", rev = "ee1d934b1b671804c17448053ea91095f0481833", subdirectory = "packages/autessa-firewall" }
+autessa-redact = { git = "https://github.com/Autessa-Inc/autessa-python", rev = "ee1d934b1b671804c17448053ea91095f0481833", subdirectory = "packages/autessa-redact" }
+autessa-phone = { git = "https://github.com/Autessa-Inc/autessa-python", rev = "ee1d934b1b671804c17448053ea91095f0481833", subdirectory = "packages/autessa-phone" }
+autessa-cards = { git = "https://github.com/Autessa-Inc/autessa-python", rev = "ee1d934b1b671804c17448053ea91095f0481833", subdirectory = "packages/autessa-cards" }
 
 [dependency-groups]
 dev = [
