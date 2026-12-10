@@ -1,0 +1,11 @@
+# Changelog
+
+All notable changes to this package are listed here. This project uses semantic versioning.
+
+## 0.1.0 (unreleased)
+
+Initial release.
+
+- `AutessaCardFunctions`: Autessa Agent Cards as Pipecat function calls (ask to buy, subscribe or pay a bill;
+  check, cancel; cards, balance and vendors), with short results a voice bot can say. Never a card number.
+- Needs Pipecat 1.15 or later (`pipecat-ai>=1.15,<2`); tested with v1.16.0.

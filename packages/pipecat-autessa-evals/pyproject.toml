@@ -1,0 +1,31 @@
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "pipecat-autessa-evals"
+version = "0.1.0"
+description = "Autessa evals for Pipecat: grade each finished call against what your bot is meant to do."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+authors = [{ name = "Autessa, Inc." }]
+keywords = ["pipecat", "voice-ai", "autessa", "evals", "grading"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3",
+  "Topic :: Multimedia :: Sound/Audio :: Speech",
+  "Typing :: Typed",
+]
+dependencies = [
+  "pipecat-ai>=1.15,<2",
+  "autessa-evals>=0.1.0,<0.2",
+]
+
+[project.urls]
+Homepage = "https://docs.autessa.com"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/pipecat_autessa_evals"]

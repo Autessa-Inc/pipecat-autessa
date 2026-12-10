@@ -1,0 +1,12 @@
+# Changelog
+
+All notable changes to this package are listed here. This project uses semantic versioning.
+
+## 0.1.0 (unreleased)
+
+Initial release.
+
+- `AutessaRedactionProcessor`: records the caller and the bot on two channels, uploads the audio in chunks during the call, and redacts the full recording with Autessa SecurePass when the call ends.
+- Finalize sends per-channel chunk counts; chunks reported missing are sent again once from a temporary spool file.
+- `AutessaRedactionResult`, `on_result` and the `on_redaction_result` event; `wait`, `timeout`, `webhook_url` and `fetch_transcript` options.
+- Needs Pipecat 1.15 or later (`pipecat-ai>=1.15,<2`); tested with v1.15.0 and v1.16.0.
