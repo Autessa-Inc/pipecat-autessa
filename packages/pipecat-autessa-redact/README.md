@@ -12,15 +12,9 @@ Needs Pipecat 1.15 or later; tested with v1.15.0 and v1.16.0. Maintained by Aute
 
 1. **Install:**
 
-   Today, install from GitHub, Autessa packages first. The repos are private for now, so you need read access to them. Sign in first: `gh auth login`, then `gh auth setup-git`.
-
    ```bash
-   pip install "autessa-core @ git+https://github.com/Autessa-Inc/autessa-python@ee1d934b1b671804c17448053ea91095f0481833#subdirectory=packages/autessa-core"
-   pip install "autessa-redact @ git+https://github.com/Autessa-Inc/autessa-python@ee1d934b1b671804c17448053ea91095f0481833#subdirectory=packages/autessa-redact"
-   pip install "pipecat-autessa-redact @ git+https://github.com/Autessa-Inc/pipecat-autessa#subdirectory=packages/pipecat-autessa-redact"
+   pip install pipecat-autessa-redact
    ```
-
-   After release: `pip install pipecat-autessa-redact`
 
 2. **Set your key:**
 
