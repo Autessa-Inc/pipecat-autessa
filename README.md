@@ -16,7 +16,7 @@ pipeline = Pipeline([transport.input(), stt, check_user, grader.user(), aggregat
                      aggregators.assistant()])
 ```
 
-> Early release (0.x): APIs may change before 1.0. Not on PyPI yet: install from GitHub as shown below.
+> Early release (0.x): APIs may change before 1.0.
 
 **Docs:** https://docs.autessa.com | **Get an API key:** https://builder.autessa.com/get-api-key | See your credits and limits in [Usage & limits](https://builder.autessa.com/company/usage).
 
@@ -34,15 +34,9 @@ Each package stands alone. Needs Pipecat 1.15 or later; tested with v1.15.0 and 
 
 1. **Install** the one you need:
 
-   Today, install from GitHub, Autessa packages first. The repos are private for now, so you need read access to them. Sign in first: `gh auth login`, then `gh auth setup-git`.
-
    ```bash
-   pip install "autessa-core @ git+https://github.com/Autessa-Inc/autessa-python@ee1d934b1b671804c17448053ea91095f0481833#subdirectory=packages/autessa-core"
-   pip install "autessa-firewall @ git+https://github.com/Autessa-Inc/autessa-python@ee1d934b1b671804c17448053ea91095f0481833#subdirectory=packages/autessa-firewall"
-   pip install "pipecat-autessa-firewall @ git+https://github.com/Autessa-Inc/pipecat-autessa#subdirectory=packages/pipecat-autessa-firewall"
+   pip install pipecat-autessa-firewall
    ```
-
-   After release: `pip install pipecat-autessa-firewall`
 
 2. **Set your key:**
 
