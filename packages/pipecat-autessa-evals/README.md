@@ -11,8 +11,6 @@ pipeline = Pipeline([transport.input(), stt, grader.user(), aggregators.user(), 
                      grader, tts, transport.output(), aggregators.assistant()])
 ```
 
-> Early release (0.x): APIs may change before 1.0.
-
 Needs Pipecat 1.15 or later; tested with v1.15.0 and v1.16.0. Maintained by Autessa.
 
 ## Quickstart
