@@ -1,5 +1,7 @@
 # pipecat-autessa
 
+The official Autessa integration for [Pipecat](https://www.pipecat.ai): enterprise-grade AI firewall, PII redaction, phone lines, evals and cards for production voice agents. Each package connects your Pipecat pipeline to the Autessa platform with an Autessa API key.
+
 Voice bots get prompt-injected, hear card numbers, and are hard to check call by call. For teams
 building on [Pipecat](https://github.com/pipecat-ai/pipecat): a firewall for your voice bot, call
 redaction, call grading, Autessa phone numbers, and Agent Cards so your bot can ask to pay.
@@ -15,8 +17,6 @@ pipeline = Pipeline([transport.input(), stt, check_user, grader.user(), aggregat
                      grader, tts, transport.output(), AutessaRedactionProcessor(),  # pipecat-autessa-redact
                      aggregators.assistant()])
 ```
-
-> Early release (0.x): APIs may change before 1.0.
 
 **Docs:** https://docs.autessa.com | **Get an API key:** https://builder.autessa.com/get-api-key | See your credits and limits in [Usage & limits](https://builder.autessa.com/company/usage).
 

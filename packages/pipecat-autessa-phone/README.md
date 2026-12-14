@@ -3,7 +3,7 @@
 Run a [Pipecat](https://github.com/pipecat-ai/pipecat) bot on an Autessa phone number. Autessa
 answers the call and streams the audio to your server; your Pipecat pipeline is the brain.
 
-> Early release (0.x). Uses Autessa's external-agent phone routing.
+> Uses Autessa's external-agent phone routing.
 
 Needs Pipecat 1.15 or later; tested with v1.15.0 and v1.16.0. Maintained by Autessa.
 

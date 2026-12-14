@@ -4,7 +4,7 @@ Autessa SecurePass for [Pipecat](https://github.com/pipecat-ai/pipecat). It reco
 the bot on separate channels, and when the call ends it redacts card numbers and other sensitive
 data from the **full** recording.
 
-> Early release (0.x). Uses SecurePass chunked uploads.
+> Uses SecurePass chunked uploads.
 
 Needs Pipecat 1.15 or later; tested with v1.15.0 and v1.16.0. Maintained by Autessa.
 

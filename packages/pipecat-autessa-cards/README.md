@@ -13,8 +13,6 @@ cards.register(llm)
 context = LLMContext(messages, tools=cards.tools_schema())
 ```
 
-> Early release (0.x): APIs may change before 1.0.
-
 Needs Pipecat 1.15 or later; tested with v1.16.0. Maintained by Autessa.
 
 ## Quickstart
