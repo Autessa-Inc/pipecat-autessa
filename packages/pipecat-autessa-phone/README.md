@@ -1,5 +1,7 @@
 # pipecat-autessa-phone
 
+Part of [pipecat-autessa](https://github.com/Autessa-Inc/pipecat-autessa), the official Autessa integration for Pipecat. Needs an Autessa API key: [get a free developer key](https://builder.autessa.com/get-api-key).
+
 Run a [Pipecat](https://github.com/pipecat-ai/pipecat) bot on an Autessa phone number. Autessa
 answers the call and streams the audio to your server; your Pipecat pipeline is the brain.
 
@@ -84,7 +86,7 @@ Needs Pipecat 1.15 or later; tested with v1.15.0 and v1.16.0. Maintained by Aute
 
 ## Run the example
 
-[`examples/phone_example.py`](examples/phone_example.py) is a full server. Speech runs locally (Whisper, Kokoro); the LLM is Claude.
+[`examples/phone_example.py`](https://github.com/Autessa-Inc/pipecat-autessa/blob/main/packages/pipecat-autessa-phone/examples/phone_example.py) is a full server. Speech runs locally (Whisper, Kokoro); the LLM is Claude.
 
 ```bash
 pip install "pipecat-ai[websocket,silero,whisper,kokoro,anthropic]" pipecat-autessa-phone uvicorn

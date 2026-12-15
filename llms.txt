@@ -1,0 +1,30 @@
+# pipecat-autessa
+
+> Official Autessa integration for Pipecat voice agents: firewall, call redaction (SecurePass), call grading, Autessa phone numbers and Agent Cards, as Pipecat processors.
+
+Install: pip install pipecat-autessa-firewall pipecat-autessa-redact pipecat-autessa-evals pipecat-autessa-phone pipecat-autessa-cards (install the ones you use)
+
+- Install and quickstart: README.md
+- Site: https://autessa-inc.github.io/pipecat-autessa/
+- Docs: https://docs.autessa.com
+- Docs for LLMs: https://docs.autessa.com/llms.txt
+- Get an API key: https://builder.autessa.com/get-api-key
+- Key: the AUTESSA_API_KEY environment variable
+- Main import: from pipecat_autessa_firewall import AutessaFirewallProcessor
+
+## Files
+- packages/pipecat-autessa-firewall/README.md
+- packages/pipecat-autessa-redact/README.md
+- packages/pipecat-autessa-evals/README.md
+- packages/pipecat-autessa-phone/README.md
+- packages/pipecat-autessa-cards/README.md
+
+## Related
+- All Autessa open source: https://autessa-inc.github.io/ (llms.txt: https://autessa-inc.github.io/llms.txt)
+- Python SDK: https://github.com/Autessa-Inc/autessa-python (pip install autessa-sdk)
+- Java SDK: https://github.com/Autessa-Inc/autessa-java (com.autessa:autessa-sdk)
+- TypeScript SDK: https://github.com/Autessa-Inc/autessa-js (npm install @autessa/sdk)
+- Autessa CDK (infrastructure as code): pip install autessa-cdk; npm install @autessa/cdk; com.autessa:autessa-cdk with the Maven plugin or Gradle plugin com.autessa.cdk
+- Integrations: langchain-autessa, pipecat-autessa, livekit-plugins-autessa, autessa-litellm-guardrail, autessa-ai-sdk, autessa-mcp
+- GitHub Actions: autessa-deploy-action, autessa-eval-action
+- Examples: https://github.com/Autessa-Inc/autessa-examples

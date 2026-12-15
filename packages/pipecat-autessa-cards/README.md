@@ -1,5 +1,7 @@
 # pipecat-autessa-cards
 
+Part of [pipecat-autessa](https://github.com/Autessa-Inc/pipecat-autessa), the official Autessa integration for Pipecat. Needs an Autessa API key: [get a free developer key](https://builder.autessa.com/get-api-key).
+
 Autessa Agent Cards for [Pipecat](https://github.com/pipecat-ai/pipecat). Your voice bot can ask to
 pay (a purchase, a subscription or a bill) from your company's prepaid balance. Autessa checks each
 request against the card's limits and your rules, and may ask a person to approve it by push
@@ -96,9 +98,9 @@ register them yourself.
 
 ## Example
 
-[`examples/cards_example.py`](examples/cards_example.py) runs a local voice bot (Whisper, Claude, Kokoro) that orders
+[`examples/cards_example.py`](https://github.com/Autessa-Inc/pipecat-autessa/blob/main/packages/pipecat-autessa-cards/examples/cards_example.py) runs a local voice bot (Whisper, Claude, Kokoro) that orders
 office supplies and waits for a person's approval.
 
 ## License
 
-Apache License 2.0. See [LICENSE](LICENSE).
+Apache License 2.0. See [LICENSE](https://github.com/Autessa-Inc/pipecat-autessa/blob/main/packages/pipecat-autessa-cards/LICENSE).

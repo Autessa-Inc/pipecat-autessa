@@ -1,5 +1,7 @@
 # pipecat-autessa-firewall
 
+Part of [pipecat-autessa](https://github.com/Autessa-Inc/pipecat-autessa), the official Autessa integration for Pipecat. Needs an Autessa API key: [get a free developer key](https://builder.autessa.com/get-api-key).
+
 The Autessa AI Application Firewall for [Pipecat](https://github.com/pipecat-ai/pipecat).
 It checks what callers say before your LLM sees it, and what your bot says before the caller hears it.
 
@@ -142,7 +144,7 @@ llm.register_function("send_payment", check_user.protect_tool(send_payment), can
 |---|---|
 | Allow, Flag, or anything in monitor mode | The handler runs. |
 | Block (including `TOOL_WITHHELD`: a tool withheld earlier in the session) | The handler doesn't run. The model gets the policy's reply, else `tool_blocked_message`. |
-| Wait for approval | The handler doesn't run. The model gets `approval_message`. |
+| Wait for approval | The handler doesn't run. The model gets the policy's safe reply when it sets one, else `approval_message`. |
 | Ask to verify | The bot reads the challenge prompt and the call waits. The caller's answer goes only to the firewall, never to the LLM. Passed: the bot says `verified_message` and the handler runs. Not passed: the handler doesn't run, and the model gets `failed_challenge_message`. |
 | Duress (at the call, or as the answer to the challenge) | To the caller it sounds verified. The handler doesn't run, the model gets only "That isn't available right now." (`NOT_AVAILABLE`), and `on_duress` fires. For the rest of the session, that tool and any call the firewall challenges get the same answer without running or asking. |
 
@@ -182,7 +184,7 @@ When the duress word answers a challenge at a tool call, `on_duress` gets the co
 
 ## Run the example
 
-[`examples/firewall_example.py`](examples/firewall_example.py) is a voice bot on your computer.
+[`examples/firewall_example.py`](https://github.com/Autessa-Inc/pipecat-autessa/blob/main/packages/pipecat-autessa-firewall/examples/firewall_example.py) is a voice bot on your computer.
 Speech runs locally (Whisper, Kokoro); the LLM is Claude.
 
 ```bash

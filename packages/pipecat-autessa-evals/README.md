@@ -1,5 +1,7 @@
 # pipecat-autessa-evals
 
+Part of [pipecat-autessa](https://github.com/Autessa-Inc/pipecat-autessa), the official Autessa integration for Pipecat. Needs an Autessa API key: [get a free developer key](https://builder.autessa.com/get-api-key).
+
 Autessa evals for [Pipecat](https://github.com/pipecat-ai/pipecat).
 It grades each finished call against what your bot is meant to do.
 
@@ -112,8 +114,8 @@ To grade many calls in the background, or to attack-test your bot before you shi
 
 ## Example
 
-[`examples/evals_example.py`](examples/evals_example.py) runs a local voice bot (Whisper, Claude, Kokoro) and prints the grade when you end the call.
+[`examples/evals_example.py`](https://github.com/Autessa-Inc/pipecat-autessa/blob/main/packages/pipecat-autessa-evals/examples/evals_example.py) runs a local voice bot (Whisper, Claude, Kokoro) and prints the grade when you end the call.
 
 ## License
 
-Apache License 2.0. See [LICENSE](LICENSE).
+Apache License 2.0. See [LICENSE](https://github.com/Autessa-Inc/pipecat-autessa/blob/main/packages/pipecat-autessa-evals/LICENSE).

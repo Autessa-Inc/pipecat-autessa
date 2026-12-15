@@ -1,5 +1,7 @@
 # pipecat-autessa-redact
 
+Part of [pipecat-autessa](https://github.com/Autessa-Inc/pipecat-autessa), the official Autessa integration for Pipecat. Needs an Autessa API key: [get a free developer key](https://builder.autessa.com/get-api-key).
+
 Autessa SecurePass for [Pipecat](https://github.com/pipecat-ai/pipecat). It records the caller and
 the bot on separate channels, and when the call ends it redacts card numbers and other sensitive
 data from the **full** recording.
@@ -104,7 +106,7 @@ unfinalized, and nothing is redacted.
 |---|---|---|
 | `external_id` | none | Your id for the call. |
 | `types` | company settings | What to redact, for example `["CARD_NUMBER", "SSN"]`. |
-| `language` | auto | `en`, `es` or `auto`. |
+| `language` | not sent | `en`, `es` or `auto`. Left unset, no language is sent. |
 | `sample_rate` | 16000 | The rate the recording is stored at. |
 | `chunk_seconds` | 10 | How often audio is uploaded. |
 | `wait` | False | Hold the `EndFrame` until redaction finishes, so the result has the redacted audio. By default (and always on `CancelFrame`) the result has status `QUEUED`: read it later with `wait_for_item`. |
@@ -118,7 +120,7 @@ unfinalized, and nothing is redacted.
 
 ## Run the example
 
-[`examples/redact_example.py`](examples/redact_example.py) is a voice bot on your computer that takes a card payment.
+[`examples/redact_example.py`](https://github.com/Autessa-Inc/pipecat-autessa/blob/main/packages/pipecat-autessa-redact/examples/redact_example.py) is a voice bot on your computer that takes a card payment.
 Say a test card number (for example 4111 1111 1111 1111), then press Ctrl+C.
 
 ```bash
