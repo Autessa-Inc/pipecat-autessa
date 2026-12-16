@@ -4,6 +4,6 @@
 
 from .grader import AutessaCallGrade, AutessaCallGrader, grade_transcript, to_turns
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 __all__ = ["AutessaCallGrader", "AutessaCallGrade", "grade_transcript", "to_turns", "__version__"]

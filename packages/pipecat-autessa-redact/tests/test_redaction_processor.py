@@ -70,6 +70,7 @@ async def test_passes_frames_uploads_chunks_and_finalizes():
             external_id="call-42",
             language="es",
             types=["CARD_NUMBER", "CARD_CVV"],
+            redact_options={"payment_segment": False},
             chunk_seconds=0.02,  # 640 bytes per chunk
             fetch_transcript=True,
             wait=True,
@@ -87,6 +88,7 @@ async def test_passes_frames_uploads_chunks_and_finalizes():
     assert [f for f in down if isinstance(f, TextFrame)][0].text == "hello"
     assert json.loads(routes["create"].calls.last.request.content) == {
         "format": "pcm16", "sampleRateHz": 16000, "channels": 2, "externalId": "call-42", "language": "es", "types": ["CARD_NUMBER", "CARD_CVV"],
+        "paymentSegment": False,
     }
     channels = [c.request.url.params["channel"] for c in routes["chunk"].calls]
     assert set(channels) == {"0", "1"}

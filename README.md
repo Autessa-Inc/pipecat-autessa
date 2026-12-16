@@ -201,7 +201,7 @@ pipeline = Pipeline([
 ])
 ```
 
-Every package needs Python 3.11 or later and `pipecat-ai` 1.15 or later, below 2. Each is version 0.1.0 and depends on the matching Autessa SDK package at `>=0.1.0,<0.2`.
+Every package needs Python 3.11 or later and `pipecat-ai` 1.15 or later, below 2. Each is version 0.1.1 and depends on the matching Autessa SDK package at `>=0.1.0,<0.2`.
 
 ### Firewall: `AutessaFirewallProcessor`
 
@@ -592,6 +592,8 @@ COMPLETED https://files.example.com/redacted/call-42.wav
   CARD_NUMBER 12040 19480
   CARD_CVV 23110 24350
 ```
+
+Pass any other redaction option with `redact_options`, for example `redact_options={"payment_segment": False}` to silence only the card details and not the whole payment stretch, or `{"keep": ["8005550100"]}` for values that are never redacted.
 
 ### Call grading: `AutessaCallGrader` and `grade_transcript`
 

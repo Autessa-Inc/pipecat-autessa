@@ -7,7 +7,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -100,6 +100,8 @@ class AutessaRedactionProcessor(FrameProcessor):
         external_id: Your id for the call (for example your call id).
         language: ``en``, ``es`` or ``auto``.
         types: What to redact (default: your company's settings).
+        redact_options: Any other redaction option, in snake_case, for example
+            ``{"payment_segment": False}`` or ``{"keep": ["8005550100"]}``.
         sample_rate: The rate the recording is stored at (default 16000 Hz).
         chunk_seconds: Upload a chunk every this many seconds of audio (default 10).
         wait: Hold the ``EndFrame`` until redaction finishes, so the result
@@ -117,6 +119,7 @@ class AutessaRedactionProcessor(FrameProcessor):
         external_id: str | None = None,
         language: Literal["en", "es", "auto"] | None = None,
         types: Sequence[str] | None = None,
+        redact_options: Mapping[str, Any] | None = None,
         sample_rate: int = 16000,
         chunk_seconds: float = 10.0,
         webhook_url: str | None = None,
@@ -135,6 +138,7 @@ class AutessaRedactionProcessor(FrameProcessor):
         self._external_id = external_id
         self._language = language
         self._types = list(types) if types is not None else None
+        self._redact_options = dict(redact_options or {})
         self._rate = sample_rate
         self._chunk_bytes = min(int(sample_rate * 2 * chunk_seconds), 5 * 1024 * 1024)
         self._webhook_url = webhook_url
@@ -215,10 +219,13 @@ class AutessaRedactionProcessor(FrameProcessor):
                 self._rate,
                 channels=2,
                 chunk_bytes=self._chunk_bytes,
-                external_id=self._external_id,
-                language=self._language,
-                webhook_url=self._webhook_url,
-                types=self._types,
+                **{
+                    **self._redact_options,
+                    "external_id": self._external_id,
+                    "language": self._language,
+                    "webhook_url": self._webhook_url,
+                    "types": self._types,
+                },
             )
         except (AutessaError, ValueError) as err:
             await self._fail(f"Could not start the redaction item: {err}", err)
