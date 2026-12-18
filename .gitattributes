@@ -1,0 +1,3 @@
+# The shared firewall cases are private: they never leave this repo.
+packages/pipecat-autessa-firewall/tests/scenarios export-ignore
+packages/pipecat-autessa-firewall/tests/test_scenarios.py export-ignore

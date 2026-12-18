@@ -1,0 +1,37 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "pipecat-autessa"
+version = "0.2.0"
+description = "All the Autessa packages for Pipecat in one install."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+authors = [{ name = "Autessa, Inc." }]
+keywords = ["pipecat", "voice-ai", "autessa", "guardrails"]
+classifiers = [
+  "Development Status :: 5 - Production/Stable",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3",
+  "Topic :: Multimedia :: Sound/Audio :: Speech",
+]
+dependencies = [
+  "pipecat-autessa-firewall>=0.2.0,<0.3",
+  "pipecat-autessa-redact>=0.2.0,<0.3",
+  "pipecat-autessa-evals>=0.2.0,<0.3",
+  "pipecat-autessa-cards>=0.2.0,<0.3",
+  "pipecat-autessa-phone>=0.2.0,<0.3",
+]
+
+[project.urls]
+Homepage = "https://docs.autessa.com"
+Repository = "https://github.com/Autessa-Inc/pipecat-autessa"
+Issues = "https://github.com/Autessa-Inc/pipecat-autessa/issues"
+Changelog = "https://github.com/Autessa-Inc/pipecat-autessa/blob/main/packages/pipecat-autessa/CHANGELOG.md"
+
+# No modules of its own: it only installs the packages above.
+[tool.hatch.build.targets.wheel]
+bypass-selection = true

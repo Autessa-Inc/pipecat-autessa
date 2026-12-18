@@ -2,8 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """``AutessaFirewallProcessor.protect_tool``: the opt-in wrapper that checks a Pipecat tool call and its result.
 
-Duress stops the tool, a withheld tool can't be called, and a challenge is asked before a protected
-tool runs. A fake firewall answers inspect and the challenge, so there is no network. The handler
+A withheld tool can't be called, and a challenge is asked before a protected tool runs. A fake firewall answers inspect and the challenge, so there is no network. The handler
 runs inside a real Pipecat pipeline next to the processor, the way an LLM service runs it: in its
 own task, while the person's speech goes through the processor.
 """
@@ -16,11 +15,8 @@ import uuid
 from dataclasses import dataclass
 from types import SimpleNamespace
 
-import pytest
-
 from pipecat.frames.frames import (
     DataFrame,
-    ErrorFrame,
     Frame,
     LLMSetToolsFrame,
     TranscriptionFrame,
@@ -33,17 +29,9 @@ from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.services.llm_service import FunctionCallParams
 from pipecat.tests.utils import SleepFrame, run_test
 
-from autessa.core import AuthError, ServerError
-from autessa.core.models import FirewallChallengeVerifyResponse
 from autessa.firewall import InspectResult
-from pipecat_autessa_firewall import NOT_AVAILABLE, TOOL_RESULT_WITHHELD, AutessaFirewallProcessor
-from pipecat_autessa_firewall import processor as processor_module
+from pipecat_autessa_firewall import AutessaFirewallProcessor
 
-
-@pytest.fixture(autouse=True)
-def quick_answer_wait(monkeypatch):
-    # The caller's turn ends after ANSWER_WAIT seconds of quiet while a challenge waits; keep tests quick.
-    monkeypatch.setattr(processor_module, "ANSWER_WAIT", 0.1)
 
 PROMPT = "What is today's word?"
 CHALLENGE = {"action": "CHALLENGE", "challenge": {"challengeId": "ch_tool", "prompt": PROMPT}}
@@ -51,14 +39,21 @@ ARGS = {"to": "acct-9", "amount": 500}
 
 
 class FakeFirewall:
-    """Answers inspect() per phase, and handle_challenge() from a list of verify statuses."""
+    """Answers inspect() per phase, and handle_challenge() from a list of verify statuses.
 
-    def __init__(self, answers=None, statuses=("PASSED",), duress=False):
+    Once an answer passed, the person is verified: a CHALLENGE becomes an ALLOW.
+    """
+
+    def __init__(self, answers=None, statuses=("PASSED",)):
         self.answers = answers or {}
         self.calls: list[tuple[str, dict]] = []
         self.statuses = list(statuses)
-        self.duress = duress
+        self.passed = False
+        self.sessions = SimpleNamespace(get=self._session)
         self.verified: list[tuple[str, str, bool]] = []
+
+    async def _session(self, conversation_id, subject_id=None):
+        return "aafs1.test.signed.1.sig"
 
     async def inspect(self, session_id, phase, **fields):
         self.calls.append((phase, fields))
@@ -67,26 +62,15 @@ class FakeFirewall:
             out = out(fields)
         if isinstance(out, Exception):
             raise out
+        if self.passed and out["action"] == "CHALLENGE":
+            out = {"action": "ALLOW"}
         return InspectResult.model_validate(out)
 
     async def handle_challenge(self, challenge, answer, *, spoken=False, method=None):
-        # Shaped like the core's ChallengeResult (which never holds the answer).
         self.verified.append((challenge.challenge.challenge_id, answer, spoken))
         status = self.statuses.pop(0)
-        return SimpleNamespace(
-            passed=status == "PASSED", status=status, locked=status == "LOCKED", pending=status == "PENDING",
-            attempts_left=None, duress=self.duress and status == "PASSED", challenge_id=challenge.challenge.challenge_id,
-        )
-
-    @property
-    def challenge(self):
-        # The message path's verify call (firewall.challenge.verify), answered from the same statuses.
-        async def verify(challenge_id, answer=None, **kw):
-            self.verified.append((challenge_id, answer, "transcript" in kw))
-            status = self.statuses.pop(0)
-            return FirewallChallengeVerifyResponse(status=status, duress=self.duress and status == "PASSED")
-
-        return SimpleNamespace(verify=verify)
+        self.passed = status == "PASSED"
+        return SimpleNamespace(passed=self.passed, status=status, pending=status == "PENDING")
 
     async def aclose(self):
         pass
@@ -166,7 +150,7 @@ def passed_on(down):
 
 def processor(fw, **kw):
     kw.setdefault("check", "input")
-    kw.setdefault("session_id", f"call-{uuid.uuid4()}")  # duress is remembered per session, process-wide
+    kw.setdefault("session_id", f"call-{uuid.uuid4()}")
     return AutessaFirewallProcessor(firewall=fw, subject_id="member-1", **kw)
 
 
@@ -186,24 +170,17 @@ async def test_allowed_call_runs_and_its_result_is_checked():
     assert said(down) == []
 
 
-async def test_blocked_call_does_not_run_and_the_model_gets_the_safe_text():
-    for answer, expected in (
-        ({"action": "BLOCK", "reasons": ["EXFILTRATION"]}, "The Autessa firewall stopped this tool call."),
-        ({"action": "BLOCK", "safeReply": "I can't send payments."}, "I can't send payments."),
-    ):
-        fw, tool = FakeFirewall({"TOOL_CALL": answer}), Tool()
-        proc = processor(fw)
-        caller, _, _ = await call(proc, proc.protect_tool(tool))
-        assert tool.runs == []
-        assert caller.results == [expected]
-        assert fw.phases == ["TOOL_CALL"]
-
-
-async def test_approval_needed_does_not_run():
-    fw, tool = FakeFirewall({"TOOL_CALL": {"action": "REQUIRE_APPROVAL", "eventId": "appr_1"}}), Tool()
-    proc = processor(fw, approval_message="A person needs to approve this first.")
-    caller, _, _ = await call(proc, proc.protect_tool(tool))
-    assert tool.runs == [] and caller.results == ["A person needs to approve this first."]
+async def test_a_call_waiting_for_approval_runs_when_it_is_made_again_once_approved():
+    verdicts = [{"action": "REQUIRE_APPROVAL", "eventId": "appr_1"}] * 2
+    fw, tool = FakeFirewall({"TOOL_CALL": lambda fields: verdicts.pop(0) if verdicts else {"action": "ALLOW"}}), Tool()
+    proc = processor(fw)
+    caller = ToolCaller(proc.protect_tool(tool))
+    frames = [f for _ in range(3) for f in (CallToolFrame(), SleepFrame(0.05))]
+    await run_test(Pipeline([caller, proc]), frames_to_send=frames)
+    waiting = "This is waiting for approval. Try the same call again once it's approved."
+    assert caller.results == [waiting, waiting, "paid"] and tool.runs == [ARGS]
+    calls = [f for p, f in fw.calls if p == "TOOL_CALL"]
+    assert calls[0] == calls[1] == calls[2]
 
 
 async def test_a_tool_withheld_earlier_in_the_session_does_not_run():
@@ -211,7 +188,7 @@ async def test_a_tool_withheld_earlier_in_the_session_does_not_run():
     fw, tool = FakeFirewall({"TOOL_CALL": {"action": "BLOCK", "reasons": ["TOOL_WITHHELD"]}}), Tool()
     proc = processor(fw)
     caller, _, _ = await call(proc, proc.protect_tool(tool))
-    assert tool.runs == [] and caller.results == ["The Autessa firewall stopped this tool call."]
+    assert tool.runs == [] and caller.results == ["This can't be done."]
 
     # Withheld by this processor's own TOOL_DEFINITIONS check: refused even if the call check allows it.
     fw = FakeFirewall({"TOOL_DEFINITIONS": {"action": "BLOCK", "withheldTools": ["send_payment"]}})
@@ -220,7 +197,7 @@ async def test_a_tool_withheld_earlier_in_the_session_does_not_run():
     tools = LLMSetToolsFrame(tools=[{"name": "send_payment", "description": "Pay.", "parameters": {"type": "object"}}])
     caller, _, _ = await call(proc, proc.protect_tool(tool), before=[tools, SleepFrame(0.05)])
     assert proc.withheld_tools == {"send_payment"}
-    assert tool.runs == [] and caller.results == ["The Autessa firewall stopped this tool call."]
+    assert tool.runs == [] and caller.results == ["This can't be done."]
     assert fw.phases == ["TOOL_DEFINITIONS", "TOOL_CALL"]  # the attempt is still recorded
 
 
@@ -235,7 +212,7 @@ async def test_challenge_passed_runs_the_tool_and_the_answer_never_goes_on():
     assert fw.verified == [("ch_tool", "harbor", True)]
     assert passed_on(down) == []  # the answer never reaches the LLM
     assert tool.runs == [ARGS] and caller.results == ["paid"]
-    assert fw.phases == ["TOOL_CALL", "TOOL_RESULT"]  # the answer is verified, not inspected
+    assert fw.phases == ["TOOL_CALL", "TOOL_CALL", "TOOL_RESULT"]  # checked again after the pass
 
 
 async def test_challenge_failed_does_not_run():
@@ -245,7 +222,7 @@ async def test_challenge_failed_does_not_run():
     assert [a for _, a, _ in fw.verified] == ["uh", "wrong"]
     assert passed_on(down) == []
     assert tool.runs == []
-    assert caller.results == ["Sorry, I couldn't verify you."]  # the model tells the person
+    assert caller.results == ["This can't be done."]  # the model tells the person
     assert said(down) == [PROMPT]  # said once, by the model, not twice
 
 
@@ -262,14 +239,6 @@ async def test_challenge_in_monitor_mode_runs_without_asking():
     proc = processor(fw)
     caller, down, _ = await call(proc, proc.protect_tool(tool))
     assert tool.runs == [ARGS] and said(down) == [] and fw.verified == []
-
-
-async def test_challenge_on_an_output_only_processor_fails_closed():
-    fw, tool = FakeFirewall({"TOOL_CALL": CHALLENGE}), Tool()
-    proc = processor(fw, check="output")
-    caller, down, up = await call(proc, proc.protect_tool(tool))
-    assert tool.runs == [] and caller.results == ["Sorry, I couldn't verify you."]
-    assert any(isinstance(f, ErrorFrame) and "check='input'" in f.error for f in up)
 
 
 async def test_a_call_cancelled_while_waiting_never_runs_and_the_answer_still_goes_only_to_the_firewall():
@@ -294,91 +263,7 @@ async def test_a_call_cancelled_while_waiting_never_runs_and_the_answer_still_go
     assert said(down) == [PROMPT, "Thanks, you're verified."]
 
 
-# -- duress ------------------------------------------------------------------
-
-
-async def test_duress_answer_sounds_verified_but_the_tool_does_not_run():
-    fw, tool = FakeFirewall({"TOOL_CALL": CHALLENGE}, statuses=["PASSED"], duress=True), Tool()
-    proc = processor(fw)
-    seen = []
-
-    @proc.event_handler("on_duress")
-    async def on_duress(processor, result):
-        seen.append(result.duress)
-
-    caller, down, _ = await call(proc, proc.protect_tool(tool), transcription("sunflower"))
-    assert said(down) == [PROMPT, "Thanks, you're verified."]  # the same as a pass
-    assert tool.runs == []
-    assert caller.results == ["That isn't available right now."] == [NOT_AVAILABLE]
-    assert seen == [True]
-    assert passed_on(down) == [] and fw.phases == ["TOOL_CALL"]
-
-
-async def test_duress_at_the_tool_call_does_not_run():
-    fw, tool = FakeFirewall({"TOOL_CALL": {"action": "DURESS"}}), Tool()
-    proc = processor(fw)
-    seen = []
-
-    @proc.event_handler("on_duress")
-    async def on_duress(processor, result):
-        seen.append(result.action)
-
-    caller, down, _ = await call(proc, proc.protect_tool(tool))
-    assert tool.runs == [] and caller.results == [NOT_AVAILABLE] and seen == ["DURESS"]
-    assert said(down) == []
-
-    # Monitor mode stops nothing.
-    fw, tool = FakeFirewall({"TOOL_CALL": {"action": "DURESS", "enforced": False}}), Tool()
-    proc = processor(fw)
-    caller, _, _ = await call(proc, proc.protect_tool(tool))
-    assert tool.runs == [ARGS] and caller.results == ["paid"]
-
-
-# -- results, failures, unwrapped tools --------------------------------------
-
-
-async def test_a_stopped_result_is_withheld():
-    fw, tool = FakeFirewall({"TOOL_RESULT": {"action": "BLOCK", "reasons": ["SECRET_LEAK"]}}), Tool("card 4111111111111111")
-    proc = processor(fw)
-    caller, _, _ = await call(proc, proc.protect_tool(tool))
-    assert tool.runs == [ARGS]
-    assert caller.results == [TOOL_RESULT_WITHHELD]
-    assert fw.phases == ["TOOL_CALL", "TOOL_RESULT"]
-
-
-async def test_fail_closed_on_an_inspect_error():
-    fw, tool = FakeFirewall({"TOOL_CALL": ServerError("down", status=503, code="SERVER_ERROR")}), Tool()
-    proc = processor(fw)
-    caller, _, up = await call(proc, proc.protect_tool(tool))
-    assert tool.runs == [] and caller.results == ["The Autessa firewall stopped this tool call."]
-    assert any(isinstance(f, ErrorFrame) and "TOOL_CALL" in f.error for f in up)
-
-    # A result that can't be checked is withheld too.
-    fw, tool = FakeFirewall({"TOOL_RESULT": ServerError("down", status=503, code="SERVER_ERROR")}), Tool()
-    proc = processor(fw)
-    caller, _, _ = await call(proc, proc.protect_tool(tool))
-    assert tool.runs == [ARGS] and caller.results == [TOOL_RESULT_WITHHELD]
-
-    # fail_open=True lets both through.
-    fw, tool = FakeFirewall({"TOOL_CALL": ServerError("down", status=503, code="SERVER_ERROR"), "TOOL_RESULT": ServerError("down", status=503, code="SERVER_ERROR")}), Tool()
-    proc = processor(fw, fail_open=True)
-    caller, _, _ = await call(proc, proc.protect_tool(tool))
-    assert tool.runs == [ARGS] and caller.results == ["paid"]
-
-
-async def test_a_key_error_stops_the_tool_even_with_fail_open():
-    err = AuthError("The API key is not valid.", status=401, code="UNAUTHORIZED")
-    fw, tool = FakeFirewall({"TOOL_CALL": err}), Tool()
-    proc = processor(fw, fail_open=True)
-    caller, _, up = await call(proc, proc.protect_tool(tool))
-    assert tool.runs == [] and caller.results == ["The Autessa firewall stopped this tool call."]
-    assert any(isinstance(f, ErrorFrame) and "not valid" in f.error and "fail_open doesn't apply" in f.error for f in up)
-
-    # A result that can't be checked for the same reason is withheld.
-    fw, tool = FakeFirewall({"TOOL_RESULT": err}), Tool()
-    proc = processor(fw, fail_open=True)
-    caller, _, _ = await call(proc, proc.protect_tool(tool))
-    assert tool.runs == [ARGS] and caller.results == [TOOL_RESULT_WITHHELD]
+# -- unwrapped tools, wrapping -------------------------------------------------
 
 
 async def test_an_unwrapped_tool_is_unchanged():
@@ -408,112 +293,7 @@ async def test_wrapping_keeps_pipecat_tool_options_and_is_done_once():
     assert lookup_order._autessa_protected is True
 
 
-# -- duress is remembered for the session (as in an Autessa agent) -----------
-
-
-async def test_duress_answer_to_a_message_challenge_sounds_verified_but_the_message_never_goes_on():
-    fw = FakeFirewall({"USER_INPUT": CHALLENGE}, statuses=["PASSED"], duress=True)
-    proc = processor(fw)
-    seen = []
-
-    @proc.event_handler("on_duress")
-    async def on_duress(processor, result):
-        seen.append(result.duress)
-
-    down, _ = await run_test(
-        proc, frames_to_send=[transcription("Move $500 to my new account."), SleepFrame(0.3), transcription("sunflower"), SleepFrame(0.3)]
-    )
-    assert said(down) == [PROMPT, "Thanks, you're verified.", "That isn't available right now."]
-    assert passed_on(down) == []  # neither the request nor the answer reaches the LLM
-    assert seen == [True]
-
-
-async def test_after_duress_a_later_challenge_is_not_asked_and_other_messages_go_on():
-    sid = f"call-{uuid.uuid4()}"
-
-    def answer(fields):
-        return CHALLENGE if "transfer" in (fields.get("text") or "") else {"action": "ALLOW"}
-
-    fw = FakeFirewall({"USER_INPUT": answer}, statuses=["PASSED"], duress=True)
-    proc = processor(fw, session_id=sid)
-    down, _ = await run_test(
-        proc,
-        frames_to_send=[
-            transcription("Make a transfer."),
-            SleepFrame(0.3),
-            transcription("sunflower"),
-            SleepFrame(0.3),
-            transcription("Make another transfer."),
-            transcription("What are your hours?"),
-        ],
-    )
-    assert said(down) == [PROMPT, "Thanks, you're verified.", NOT_AVAILABLE, NOT_AVAILABLE]
-    assert len(fw.verified) == 1  # the second challenge was never asked
-    assert passed_on(down) == ["What are your hours?"]
-
-
-async def test_duress_at_a_message_challenge_also_refuses_challenged_tool_calls_in_that_session():
-    def tool_call(fields):
-        return CHALLENGE if fields["tool_name"] == "send_payment" else {"action": "ALLOW"}
-
-    fw = FakeFirewall({"USER_INPUT": CHALLENGE, "TOOL_CALL": tool_call}, statuses=["PASSED"], duress=True)
-    proc = processor(fw)
-    pay, lookup = Tool(), Tool()
-    pay_caller, lookup_caller = ToolCaller(proc.protect_tool(pay)), ToolCaller(proc.protect_tool(lookup), name="lookup_order")
-    down, _ = await run_test(
-        Pipeline([pay_caller, lookup_caller, proc]),
-        frames_to_send=[
-            transcription("Pay my bill."),
-            SleepFrame(0.3),
-            transcription("sunflower"),
-            SleepFrame(0.3),
-            CallToolFrame(tool="send_payment"),
-            SleepFrame(0.1),
-            CallToolFrame(tool="lookup_order"),
-            SleepFrame(0.1),
-        ],
-    )
-    assert pay.runs == [] and pay_caller.results == [NOT_AVAILABLE]
-    assert said(down) == [PROMPT, "Thanks, you're verified.", NOT_AVAILABLE] and len(fw.verified) == 1  # not asked again
-    # A tool the firewall allows still runs: only guarded steps are refused.
-    assert lookup.runs == [ARGS]
-
-
-async def test_a_tool_a_duress_challenge_guarded_never_runs_again_in_that_session():
-    # The first call is challenged; later the firewall allows it, but the tool the duress challenge guarded
-    # still doesn't run.
-    verdicts = [CHALLENGE]
-    fw = FakeFirewall({"TOOL_CALL": lambda fields: verdicts.pop(0) if verdicts else {"action": "ALLOW"}}, statuses=["PASSED"], duress=True)
-    tool = Tool()
-    proc = processor(fw)
-    caller = ToolCaller(proc.protect_tool(tool))
-    await run_test(
-        Pipeline([caller, proc]),
-        frames_to_send=[CallToolFrame(), SleepFrame(0.05), transcription("sunflower"), SleepFrame(0.3), CallToolFrame(), SleepFrame(0.1)],
-    )
-    assert tool.runs == [] and caller.results == [NOT_AVAILABLE, NOT_AVAILABLE]
-    assert fw.phases == ["TOOL_CALL", "TOOL_CALL"]  # the attempt is still recorded
-
-    # Another session is not affected.
-    proc = processor(FakeFirewall())
-    caller, _, _ = await call(proc, proc.protect_tool(tool))
-    assert tool.runs == [ARGS]
-
-
-def test_duress_memory_is_bounded_and_drops_the_oldest_session():
-    from pipecat_autessa_firewall.processor import _DuressSessions
-
-    sessions = _DuressSessions(limit=2)
-    sessions.mark("a", "send_payment")
-    sessions.mark("b")
-    sessions.mark("a")  # seen again: now the newest
-    sessions.mark("c")
-    assert "b" not in sessions and "a" in sessions and "c" in sessions
-    assert sessions.guarded("a", "send_payment") and not sessions.guarded("c", "send_payment")
-
-
-
-# -- answers in pieces, duress at a result, end of a conversation ------------
+# -- answers in pieces -------------------------------------------------------
 
 
 async def test_a_tool_challenge_answer_in_two_final_pieces_is_verified_once_and_never_passed_on():
@@ -538,34 +318,37 @@ async def test_a_tool_challenge_answer_in_two_final_pieces_is_verified_once_and_
     assert tool.runs == [ARGS] and caller.results == ["paid"]
 
 
-async def test_duress_at_the_tool_result_withholds_it():
-    # The server answers DURESS at TOOL_RESULT when a result would disclose records in a duress conversation.
-    fw, tool = FakeFirewall({"TOOL_RESULT": {"action": "DURESS"}}), Tool("card 4111111111111111")
+async def test_one_answer_counts_for_two_calls_and_each_is_checked_again():
+    fw, pay, lookup = FakeFirewall({"TOOL_CALL": CHALLENGE}), Tool(), Tool("shipped")
     proc = processor(fw)
-    seen = []
+    callers = ToolCaller(proc.protect_tool(pay)), ToolCaller(proc.protect_tool(lookup), name="lookup_order")
+    down, _ = await run_test(
+        Pipeline([*callers, proc]),
+        frames_to_send=[
+            CallToolFrame(tool="send_payment"), CallToolFrame(tool="lookup_order"), SleepFrame(0.1), transcription("harbor"), SleepFrame(0.3),
+        ],
+    )
+    assert said(down) == [PROMPT, "Thanks, you're verified."] and len(fw.verified) == 1
+    assert fw.phases.count("TOOL_CALL") == 4 and pay.runs and lookup.runs
 
-    @proc.event_handler("on_duress")
-    async def on_duress(processor, result):
-        seen.append(result.action)
 
-    caller, _, _ = await call(proc, proc.protect_tool(tool))
-    assert tool.runs == [ARGS] and caller.results == [NOT_AVAILABLE] and seen == ["DURESS"]
-
-    fw, tool = FakeFirewall({"TOOL_RESULT": {"action": "DURESS", "enforced": False}}), Tool("card 4111111111111111")
+async def test_a_call_still_waiting_when_the_conversation_ends_does_not_run():
+    fw, tool = FakeFirewall({"TOOL_CALL": CHALLENGE}), Tool()
     proc = processor(fw)
-    caller, _, _ = await call(proc, proc.protect_tool(tool))
-    assert caller.results == ["card 4111111111111111"]  # monitor mode withholds nothing
+    caller = ToolCaller(proc.protect_tool(tool))
+    await run_test(Pipeline([caller, proc]), frames_to_send=[CallToolFrame(), SleepFrame(0.05)])
+    await asyncio.wait_for(caller.task, 1)
+    assert tool.runs == [] and caller.results == ["This can't be done."] and fw.verified == []
 
 
-async def test_duress_is_forgotten_when_the_conversation_ends():
-    # A process-wide memory keyed by session_id would carry one call's duress into the next call that
-    # reuses the id (as the old quickstart's fixed session_id="call-1" did).
-    sid = f"call-{uuid.uuid4()}"
-    fw, tool = FakeFirewall({"TOOL_CALL": CHALLENGE}, statuses=["PASSED"], duress=True), Tool()
-    proc = processor(fw, session_id=sid)
-    caller, _, _ = await call(proc, proc.protect_tool(tool), transcription("sunflower"))
-    assert tool.runs == [] and caller.results == [NOT_AVAILABLE]
+async def test_settings_work_with_a_decorator():
+    fw = FakeFirewall()
+    proc = processor(fw)
 
-    proc = processor(FakeFirewall(), session_id=sid)  # the next call, same id
-    caller, _, _ = await call(proc, proc.protect_tool(tool))
-    assert tool.runs == [ARGS] and caller.results == ["paid"]
+    @proc.protect_tool(tool_gated=True, tool_type="SEND_EMAIL")
+    async def send_invoice(params):
+        await params.result_callback("sent")
+
+    caller, _, _ = await call(proc, send_invoice, name="send_invoice")
+    assert caller.results == ["sent"] and send_invoice.__name__ == "send_invoice"
+    assert all(f["tool_gated"] is True and f["tool_type"] == "SEND_EMAIL" for _, f in fw.calls)

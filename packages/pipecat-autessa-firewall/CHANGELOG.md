@@ -2,7 +2,27 @@
 
 All notable changes to this package are listed here. This project uses semantic versioning.
 
-## 0.1.1 (unreleased)
+## 0.2.0 (2026-12-16)
+
+- Changed: the processor and `protect_tool` do what the firewall's answer says (the SDK's `decide()`). Anything they don't know stops the step, and so do a challenge or an approval on a reply, a tool result or tool definitions.
+- Changed: after the caller's answer passes, the same message or tool call is checked again, once, and only the new answer counts.
+- Changed: the bot asks a question only when there is a `subject_id` and the processor hears the caller. Without them the step is stopped.
+- Changed: `session_id` must be a real conversation id of at least 8 characters. A placeholder raises a `ValidationError`. The SDK turns it into a signed session id, so the API key needs `AAF_SESSION_START`, or set `AUTESSA_SESSION_SECRET`.
+- Changed: the texts come from the firewall. A stopped message leaves "[message removed by policy]" in the LLM's context.
+- Changed: a protected call that waits for approval says so to the model, and the same call runs once it is approved.
+- Changed: `fail_open` applies only when Autessa can't be reached or fails, not to an answer that isn't a verdict or a refused session.
+- Changed: a voice check never makes the bot say anything. The firewall applies it at the next protected tool.
+- Changed: later pieces of a challenged message are held with it and checked as one message after the answer passes.
+- Changed: `on_blocked` fires whenever a step is stopped with nothing left to wait for.
+- Added: `protect_tool` takes `tool_type`, `tool_gated` and `tool_disclosure`, and works as a decorator with them. `tool_server` is sent with protected calls and results.
+- Added: a tool result goes to the model masked when the firewall masked personal data in it.
+- Fixed: `voice=True`, and waiting for the end of the caller's answer, work when the speaking frames come from the user context aggregator after the processor (the usual layout).
+- Fixed: a stopped message or a verification answer no longer makes Pipecat run the LLM as if the caller hadn't been understood. The bot could answer a second time and cut off its own reply.
+- Fixed: the bot tells the caller the result of a tool call that waited for their answer. Before, Pipecat kept the caller's turn open and the result was not spoken until they said something else.
+- Fixed: interim transcripts and translations of the caller's answer are not passed on.
+- Removed: `on_duress`, `NOT_AVAILABLE`, `TOOL_RESULT_WITHHELD`, `approval_message`, `failed_challenge_message` and `tool_blocked_message`. For alerts, read the firewall's events from a separate job.
+
+## 0.1.1
 
 - No code changes. Released together with the other packages in this repo.
 

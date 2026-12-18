@@ -47,7 +47,7 @@ async def main() -> None:
         context, user_params=LLMUserAggregatorParams(vad_analyzer=SileroVADAnalyzer())
     )
 
-    # A new session for each conversation, made here (never taken from the caller), and the
+    # A new id for each conversation, made here (never taken from the caller), and the
     # caller's stable id from your own records, so per-person checks follow the person.
     session_id = f"demo-{uuid.uuid4()}"
     subject_id = os.environ.get("AUTESSA_SUBJECT_ID", "local-caller")

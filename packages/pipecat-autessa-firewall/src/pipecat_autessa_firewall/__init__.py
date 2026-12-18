@@ -2,21 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """The Autessa AI Application Firewall for Pipecat."""
 
-from .processor import (
-    NOT_AVAILABLE,
-    TOOL_RESULT_WITHHELD,
-    AutessaFirewallProcessor,
-    tool_definitions_from,
-    without_tools,
-)
+from .processor import AutessaFirewallProcessor, tool_definitions_from, without_tools
 
-__version__ = "0.1.1"
+__version__ = "0.2.0"
 
 __all__ = [
     "AutessaFirewallProcessor",
     "tool_definitions_from",
     "without_tools",
-    "NOT_AVAILABLE",
-    "TOOL_RESULT_WITHHELD",
     "__version__",
 ]

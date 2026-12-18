@@ -34,7 +34,7 @@ async def test_no_overrides_are_sent():
     with respx.mock(assert_all_called=False) as router:
         router.post("https://aaf.test/clients/aaf/inspect").mock(side_effect=answer)
         fw = AsyncFirewall("k:s", base_url="https://aaf.test")
-        proc = AutessaFirewallProcessor(firewall=fw, check="input", session_id="call-1")
+        proc = AutessaFirewallProcessor(firewall=fw, check="input", session_id="aafs1.test.signed.1.sig")
         await run_test(proc, frames_to_send=[TranscriptionFrame(text="Where is my order?", user_id="caller", timestamp="t")])
         await fw.aclose()
     assert bodies and all("overrides" not in b for b in bodies)

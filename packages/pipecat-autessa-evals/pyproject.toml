@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pipecat-autessa-evals"
-version = "0.1.1"
+version = "0.2.0"
 description = "Autessa evals for Pipecat: grade each finished call against what your bot is meant to do."
 readme = "README.md"
 license = "Apache-2.0"
@@ -21,7 +21,7 @@ classifiers = [
 ]
 dependencies = [
   "pipecat-ai>=1.15,<2",
-  "autessa-evals>=0.1.0,<0.2",
+  "autessa-evals>=0.2.0,<0.3",
 ]
 
 [project.urls]

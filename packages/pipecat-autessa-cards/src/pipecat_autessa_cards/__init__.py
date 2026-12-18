@@ -4,6 +4,6 @@
 
 from .functions import CARD_FUNCTION_NAMES, AutessaCardFunctions
 
-__version__ = "0.1.1"
+__version__ = "0.2.0"
 
 __all__ = ["AutessaCardFunctions", "CARD_FUNCTION_NAMES", "__version__"]

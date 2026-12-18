@@ -135,4 +135,4 @@ async def test_errors_become_short_sentences():
     respx.post(f"{BASE}/clients/cards/cards").mock(
         return_value=httpx.Response(200, json={"cards": [{"id": CARD}, {"id": VENDOR}]}))
     assert await _run(_functions(), "card_balance", {}) == (
-        "Couldn't card balance: This key has more than one card: pass \"cardId\" (see list_payment_cards).")
+        "Couldn't check a card’s balance: This key has more than one card: pass \"cardId\" (see list_payment_cards).")

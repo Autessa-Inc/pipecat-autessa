@@ -2,7 +2,11 @@
 
 All notable changes to this package are listed here. This project uses semantic versioning.
 
-## 0.1.1 (unreleased)
+## 0.2.0 (2026-12-16)
+
+- Needs `autessa-redact` 0.2. No other changes.
+
+## 0.1.1 (2026-12-17)
 
 - `AutessaRedactionProcessor` takes `redact_options`, which passes any other redaction option, such as `payment_segment`, `keep` or `tuning`. Needs `autessa-redact` 0.1.1 or later.
 

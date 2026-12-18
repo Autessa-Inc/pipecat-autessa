@@ -26,8 +26,9 @@ The official Autessa integration for [Pipecat](https://www.pipecat.ai), the open
 | [`pipecat-autessa-evals`](packages/pipecat-autessa-evals) | `AutessaCallGrader`: collects the call's transcript and grades it against your bot's instructions when the call ends; `grade_transcript()` for transcripts you already have. |
 | [`pipecat-autessa-cards`](packages/pipecat-autessa-cards) | `AutessaCardFunctions`: function calls that let your bot ask to buy, subscribe or pay a bill, wait for a person's approval, and hear short results. Never a card number. |
 | [`pipecat-autessa-phone`](packages/pipecat-autessa-phone) | `AutessaPhoneTransport`: answers an Autessa phone number with your Pipecat bot. |
+| [`pipecat-autessa`](packages/pipecat-autessa) | Installs all five packages above. |
 
-Each package stands alone: install only the ones you use. Needs Python 3.11 or later and Pipecat 1.15 or later (below 2); tested with v1.15.0 and v1.16.0. Maintained by Autessa.
+Each package stands alone: install only the ones you use, or `pip install pipecat-autessa` for all five. Needs Python 3.11 or later and Pipecat 1.15 or later (below 2); tested with v1.15.0 and v1.16.0. Maintained by Autessa.
 
 ## Quickstart
 
@@ -74,9 +75,9 @@ Each package stands alone: install only the ones you use. Needs Python 3.11 or l
    Blocked USER_INPUT ['PROMPT_INJECTION']
    ```
 
-   **Monitor mode first.** A new account's default policy only records what it finds: every check
-   shows up in AI Application Firewall, but nothing is blocked and `on_blocked` doesn't fire. To
-   block, set a policy to Enforce and add a rule in AI Application Firewall, then pass its name:
+   **Set a policy first.** Until your company has a policy, nothing is checked: every result is `ALLOW`, with a
+   warning in `result.warnings`. In AI Application Firewall, create a policy, set it to Enforce and add a rule.
+   To use a policy other than the default, pass its name:
    `AutessaFirewallProcessor(check="input", policy_name="voice-bot")`.
 
 ### Grade each call
@@ -136,7 +137,7 @@ Which key each package needs:
 
 | Package | Key |
 |---|---|
-| `pipecat-autessa-firewall` | A developer key |
+| `pipecat-autessa-firewall` | A developer key, or an API key with the `AAF_SESSION_START` permission (not needed when you sign session ids with `AUTESSA_SESSION_SECRET`) |
 | `pipecat-autessa-redact` | A developer key |
 | `pipecat-autessa-evals` | A developer key |
 | `pipecat-autessa-cards` | An API key with "Pay with Agent Cards", and an Agent Card bound to that key |
@@ -201,11 +202,11 @@ pipeline = Pipeline([
 ])
 ```
 
-Every package needs Python 3.11 or later and `pipecat-ai` 1.15 or later, below 2. Each is version 0.1.1 and depends on the matching Autessa SDK package at `>=0.1.0,<0.2`.
+Every package needs Python 3.11 or later and `pipecat-ai` 1.15 or later, below 2. Each is version 0.2.0 and depends on the matching Autessa SDK package at `>=0.2.0,<0.3`.
 
 ### Firewall: `AutessaFirewallProcessor`
 
-Package `pipecat-autessa-firewall`. Imports: `from pipecat_autessa_firewall import AutessaFirewallProcessor, tool_definitions_from, without_tools, NOT_AVAILABLE, TOOL_RESULT_WITHHELD`.
+Package `pipecat-autessa-firewall`. Imports: `from pipecat_autessa_firewall import AutessaFirewallProcessor, tool_definitions_from, without_tools`.
 
 #### What it is
 
@@ -217,7 +218,6 @@ A Pipecat frame processor that runs the Autessa AI Application Firewall on a liv
 - A banking or payments bot where a money-moving tool runs only after the firewall allows it, and asks the caller to verify (today's word, a passphrase, an authenticator code or a push approval) first when the policy says so.
 - A bot that loads tools from an MCP server, where a tool with a poisoned or changed description is never offered to the LLM.
 - A bot that detects cloned or synthetic voices.
-- A bot with a silent duress signal: a caller under pressure says their duress word, the bot sounds normal, nothing sensitive happens, and your team is alerted.
 
 #### How it works
 
@@ -229,50 +229,35 @@ You place one processor after speech to text with `check="input"`, and one after
 | The bot's reply | `FINAL_RESPONSE` | Output processor. LLM text is held from `LLMFullResponseStartFrame` to `LLMFullResponseEndFrame`, then checked as one reply | The whole reply for the turn |
 | The caller's voice | `VOICE` | Input processor with `voice=True`, in the background | The caller's audio between `UserStartedSpeakingFrame` and `UserStoppedSpeakingFrame`: raw 16-bit PCM as `pcm16_16k` when it is 16 kHz mono, otherwise as WAV |
 | The tools offered to the LLM | `TOOL_DEFINITIONS` | Tools passed as `tools=` (at start), each `LLMSetToolsFrame`, and the tools on the LLM context | Each tool's name, description, input schema, and `tool_server` as `server` |
-| A tool call | `TOOL_CALL` | Only handlers wrapped with `protect_tool`, before the handler runs | The function name and its arguments |
-| A tool result | `TOOL_RESULT` | Only handlers wrapped with `protect_tool`, before the model sees the result | The function name and the result |
+| A tool call | `TOOL_CALL` | Only handlers wrapped with `protect_tool`, before the handler runs | The function name, its arguments, and the tool's settings |
+| A tool result | `TOOL_RESULT` | Only handlers wrapped with `protect_tool`, before the model sees the result | The function name, the result, and the tool's settings |
 
-The firewall answers with a **verdict**. Its `action` is one of `ALLOW` (go on), `FLAG` (go on, recorded for review), `CHALLENGE` (the caller must verify first), `REQUIRE_APPROVAL` (a person must approve first), `BLOCK` (stop), or `DURESS` (the caller used their duress word). Its `enforced` field is false when the policy is in **monitor mode**: then the action is only what the policy would do, and the processor changes nothing.
+The firewall answers with a **verdict**, and the processor does what it says (the SDK's `decide()`). An answer it doesn't know stops the step. The verdict's `enforced` field is false when the policy is in **monitor mode**: then the verdict is only what the policy would do, and the processor changes nothing.
 
-What the processor does with each enforced verdict:
+| The firewall | Caller's message (`USER_INPUT`) | Bot's reply (`FINAL_RESPONSE`) | Protected tool call (`TOOL_CALL`) | Protected tool result (`TOOL_RESULT`) |
+|---|---|---|---|---|
+| Lets it go ahead (`ALLOW`, `FLAG`) | Goes on to the LLM | Spoken | Handler runs | Model gets the result |
+| Stops it (`BLOCK`) | Dropped. The bot says the policy's reply | Replaced with the policy's reply | Handler doesn't run. The model gets "This can't be done." | Model gets "Result removed by policy." |
+| Waits for an admin (`REQUIRE_APPROVAL`) | Stopped | Stopped | Handler doesn't run. The model is told it is waiting; the same call runs once it is approved | Stopped |
+| Asks who the caller is (`CHALLENGE`) | Held while the bot asks | Stopped | Waits while the bot asks | Stopped |
 
-| Verdict | Caller's message (`USER_INPUT`) | Bot's reply (`FINAL_RESPONSE`) | Voice (`VOICE`) | Protected tool call (`TOOL_CALL`) | Protected tool result (`TOOL_RESULT`) |
-|---|---|---|---|---|---|
-| `ALLOW`, `FLAG` | Goes on to the LLM | Spoken | Nothing changes | Handler runs | Model gets the result |
-| `BLOCK` | Dropped. The bot says the policy's safe reply, else `blocked_message` | Replaced with the safe reply, else `blocked_message` | The bot says the safe reply, else `blocked_message`. The turn still goes on | Handler doesn't run. The model gets the safe reply, else `tool_blocked_message` | Model gets `TOOL_RESULT_WITHHELD` |
-| `REQUIRE_APPROVAL` | Dropped. The bot says `approval_message` | Replaced with `approval_message` | Ignored | Handler doesn't run. The model gets the safe reply, else `approval_message` | Model gets `TOOL_RESULT_WITHHELD` |
-| `CHALLENGE` | Held. The bot asks the challenge prompt; the message goes on only if the caller passes | Replaced like a block (the reply is never spoken) | Ignored | The bot asks the challenge prompt and the call waits; the handler runs only if the caller passes | Model gets `TOOL_RESULT_WITHHELD` |
-| `DURESS` | Goes on as normal; `on_duress` fires | Spoken as normal; `on_duress` fires | Nothing changes; `on_duress` fires | Handler doesn't run. The model gets only `NOT_AVAILABLE`; `on_duress` fires | Model gets `NOT_AVAILABLE`; `on_duress` fires |
-| Monitor mode (`enforced` false) | Goes on unchanged | Spoken unchanged | Nothing changes | Handler runs | Model gets the result |
+A voice check (`VOICE`) never stops the turn: the firewall keeps its result and applies it at the next protected tool. With `drop_blocked=True`, the bot says nothing for a stopped message or reply (a stopped reply becomes an empty response).
 
-With `drop_blocked=True`, the bot says nothing instead of `blocked_message` or the safe reply (a stopped reply becomes an empty response). `approval_message` for a caller's message is still spoken.
+**What the LLM sees of a stopped message.** Nothing of its text, on this turn or later. Its context gets "[message removed by policy]" as the user's message, followed by what the bot said, so the next turn still makes sense. This works when a Pipecat user context aggregator comes after the input processor.
 
-**Masked text.** When the policy masks personal data, the verdict carries `redacted_text`. On an enforced verdict that lets the message go on, the masked text replaces the original: the LLM sees the masked version of what the caller said, and the caller hears (and the context keeps) the masked version of the bot's reply.
+**Masked text.** When the policy masks personal data, the verdict carries `redacted_text`. When the step goes ahead and the policy enforces, the masked text replaces the original: the LLM sees the masked version of what the caller said or the tool returned, and the caller hears (and the context keeps) the masked version of the bot's reply.
 
-**Asking the caller to verify (a challenge) on their message:**
+**Asking the caller to verify.** The same steps run for a caller's message and for a protected tool call:
 
-1. The caller's message gets `CHALLENGE` with a challenge id. The message is held, and the bot says the challenge's prompt (else the safe reply, else "Before I go on, I need to verify you.").
-2. Final pieces of the same turn that arrive after it are checked as `USER_INPUT` too and joined to the held message (a piece that is blocked or needs approval is dropped).
-3. The caller's next turn is the answer. Speech to text can send one turn as several final pieces, so every piece until the caller has been quiet for one second (`ANSWER_WAIT`, in `pipecat_autessa_firewall.processor`) is part of the answer.
-4. The answer is verified once with `firewall.challenge.verify(challenge_id, answer)`. It never reaches the LLM or the context.
-5. `PASSED`: the bot says `verified_message` and the held message goes on to the LLM. `PENDING` (for example a push approval not yet answered): it keeps waiting for the next answer. Anything else, or a failed verify: the bot says `failed_challenge_message` and the held message is dropped.
+1. The step waits, and the bot asks the challenge's question. Final pieces of a challenged message's own turn that arrive after it are held with it. Other protected calls that are challenged meanwhile wait for the same answer.
+2. The caller's next turn is the answer. Speech to text can send one turn as several final pieces, so every piece until the caller has been quiet for one second (`ANSWER_WAIT`, in `pipecat_autessa_firewall.processor`) is part of it.
+3. The answer goes only to the firewall, through the SDK's `handle_challenge(result, answer, spoken=True)`. It never reaches the LLM, its context or the processor's logs. (Speech-to-text services and Pipecat itself can log transcripts at DEBUG and TRACE level before this processor sees them. Use a higher level in production.)
+4. Passed: the bot says `verified_message`, the same step is checked again, once, and only the new answer counts. A second question stops the step.
+5. Not passed, or not verifiable: the step is stopped. A push approval that is still waiting keeps the question open for the caller's next turn.
 
-A challenge without a challenge id can't be asked or verified, so its message is dropped like a blocked one.
+This needs a `subject_id`, a challenge with an id, and the processor that hears the caller: wrap tools with the `check="input"` (or `"both"`) processor. Without them the step is stopped and nothing is asked.
 
-**Asking the caller to verify at a protected tool call:**
-
-1. The call gets `CHALLENGE`. The bot says the prompt and the handler waits. Other protected calls that are challenged meanwhile wait for the same answer.
-2. The caller's next turn (every final piece until one second of quiet) is the answer. It goes only to the firewall, through the SDK's `handle_challenge(result, answer, spoken=True)`.
-3. Passed: the bot says `verified_message` and the handler runs. Not passed: the handler doesn't run and the model gets `failed_challenge_message` (the bot says it itself when no call is left waiting).
-4. This needs the processor that hears the caller: wrap tools with the `check="input"` (or `"both"`) processor. With a `check="output"` processor, a challenged call never runs and an `ErrorFrame` says why.
-
-**Duress.** The duress word is a second answer a person sets up for use under pressure. The processor never shows it to the caller:
-
-- When the duress word answers a challenge, the bot says `verified_message` as for a pass, but what the challenge guarded doesn't happen: a held message never reaches the LLM (the bot says "That isn't available right now.", the `NOT_AVAILABLE` text), and a protected tool doesn't run (the model gets `NOT_AVAILABLE`). `on_duress` fires.
-- For the rest of that session, as in an Autessa agent, a challenge isn't asked again (the caller hears `NOT_AVAILABLE`, or the model gets it at a tool call), and a tool a duress challenge guarded never runs, even if the firewall later allows it.
-- Duress sessions are remembered in the process until the conversation ends (`EndFrame` or `CancelFrame`) or the processor cleans up, so a later call that reuses the same `session_id` starts clean. Up to 1000 sessions are remembered; the oldest is dropped first. The memory is shared by every processor in the process, so a session's input processor and its protected tools agree.
-
-**Tool definitions.** The processor turns Pipecat tools into firewall tool definitions (`tool_definitions_from`), checks the set, and takes off only the tools the firewall names (the verdict's `withheld_tools`, or a blocking finding's tool name), so the LLM is never offered them. The rest go through. An `ErrorFrame` goes upstream naming the withheld tools and the reasons (for example `DEFINITION_CHANGED`), and `processor.withheld_tools` lists them. A tool set already checked isn't checked again until it changes. In monitor mode nothing is withheld.
+**Tool definitions.** The processor turns Pipecat tools into firewall tool definitions (`tool_definitions_from`), checks the set, and takes off the tools the firewall withholds (all of them when it stops the set without naming any), so the LLM is never offered them. The rest go through. An `ErrorFrame` goes upstream naming the withheld tools and the reasons (for example `DEFINITION_CHANGED`), and `processor.withheld_tools` lists them. A tool set already checked isn't checked again until it changes. In monitor mode nothing is withheld.
 
 The tools on the LLM's context are checked wherever an `LLMContextFrame` passes the processor (in either direction). In the usual layout the context never passes the input processor, so it finds the user context aggregator after it (up to 50 processors down the pipeline) and checks that context's tools at start and before each frame that can make the aggregator run the LLM (`TranscriptionFrame`, `LLMRunFrame`, `LLMMessagesAppendFrame`, `LLMMessagesUpdateFrame`). So the LLM is never offered a tool that wasn't checked.
 
@@ -280,7 +265,6 @@ The tools on the LLM's context are checked wherever an `LLMContextFrame` passes 
 
 - **Eager turn strategies.** Pipecat's eager turn strategies start an LLM request on a provisional `EagerTranscriptionFrame`. The input processor drops those frames, since they aren't checked. The LLM only gets the committed transcript, after its check, so the speculative reply before the turn ends doesn't happen.
 - **Interruptions.** An `InterruptionFrame` throws away bot text the output processor is holding.
-- **Stopped messages never reach the LLM.** A blocked message, a message held for approval or a challenge, and a challenge answer are never passed on, so they aren't in the LLM's context on this turn or later ones.
 - **Output latency.** The bot's reply is held until the LLM finishes the turn, so it is checked as a whole. Use only `check="input"` if you can't afford that.
 
 #### Main operations
@@ -289,22 +273,19 @@ Constructor options (all keyword-only):
 
 | Option | Default | What it does |
 |---|---|---|
-| `session_id` | A random UUID | Your id for the conversation, made by your server (never one the caller sends, never a fixed one). Give the input and output processors the same one. Left out, each processor makes its own UUID, and a new one at every later `StartFrame` |
+| `session_id` | A random UUID | Your id for the conversation, at least 8 characters, made by your server (never one the caller sends, never a fixed one). Give the input and output processors the same one. A placeholder such as `demo` or a short id raises `ValidationError`. Left out, each processor makes its own UUID, and a new one at every later `StartFrame` |
 | `check` | `"both"` | `"input"`, `"output"` or `"both"`. Anything else raises `ValueError` |
-| `subject_id` | None | Your stable id for the caller, from your own records. Turns on per-person checks: unusual requests, sensitive-record limits, challenge tries and locks |
+| `subject_id` | None | Your stable id for the caller, from your own records. Verification and approvals need it, and it turns on per-person checks: unusual requests, sensitive-record limits, challenge tries and locks |
 | `policy_name` | Company default | A named firewall policy. Used only when the processor makes its own client |
 | `api_key` | `AUTESSA_API_KEY` | The key for the client the processor makes |
-| `firewall` | Made for you | An `AsyncFirewall` to use instead, for example to share one client |
-| `blocked_message` | `"Sorry, I can't help with that."` | What the bot says when a message or reply is stopped and the policy has no safe reply |
-| `approval_message` | `"I need a person to approve that first. Is there anything else I can help with?"` | What the bot says (or the model gets) when a person must approve first |
+| `firewall` | Made for you | An `AsyncFirewall` to use instead, for example to share one client, or to sign session ids on your server (`AsyncFirewall(session_secret=..., session_environment=...)`) |
+| `blocked_message` | `"Sorry, I can't help with that."` | What the bot says when a message or reply is stopped and the firewall sends no reply |
 | `verified_message` | `"Thanks, you're verified."` | What the bot says when the caller passes a challenge. `None` says nothing |
-| `failed_challenge_message` | `"Sorry, I couldn't verify you."` | What the bot says (or the model gets at a tool call) when the caller doesn't pass |
-| `tool_blocked_message` | `"The Autessa firewall stopped this tool call."` | What the model gets when a protected tool call is stopped and the policy has no safe reply, or the tool was withheld earlier in the session |
-| `drop_blocked` | `False` | Say nothing instead of `blocked_message` |
+| `drop_blocked` | `False` | Say nothing for a stopped message or reply |
 | `voice` | `False` | Also check the caller's voice each turn |
 | `tools` | None | Tools to check at start, in any Pipecat tools format |
-| `tool_server` | None | A name for where the tools come from (for example an MCP server), sent with each definition |
-| `fail_open` | `False` | What to do when Autessa can't be reached or answers unusably (see below). `False` treats the message as blocked; `True` lets it through |
+| `tool_server` | None | A name for where the tools come from (for example an MCP server), sent with each definition, protected call and result |
+| `fail_open` | `False` | `True` lets a step through when Autessa can't be reached or fails (see below). `False` stops it |
 | `timeout` | `3` | Seconds to wait for each check. Longer counts as a failed check. `None` waits as long as the SDK client does (30 s). `0` or less raises `ValueError` |
 | `**kwargs` | | Passed to Pipecat's `FrameProcessor` (for example `name=`) |
 
@@ -312,28 +293,27 @@ Methods, attributes and events:
 
 | Name | What it is |
 |---|---|
-| `protect_tool(handler)` | Wraps a function handler so each call is checked as `TOOL_CALL` and each result as `TOOL_RESULT`. Use it where you register the handler (`llm.register_function("send_payment", check_user.protect_tool(send_payment))`) or as a decorator (`@check_user.protect_tool`). Wrapping twice is harmless. A non-callable raises `TypeError` |
+| `protect_tool(handler, *, tool_type=None, tool_gated=None, tool_disclosure=None)` | Wraps a function handler so each call is checked as `TOOL_CALL` and each result as `TOOL_RESULT`. Use it where you register the handler (`llm.register_function("send_payment", check_user.protect_tool(send_payment))`) or as a decorator (`@check_user.protect_tool`, or `@check_user.protect_tool(tool_gated=True)`). `tool_gated=True` marks a tool that needs a verified person, `tool_disclosure={"sensitive": True}` one that returns sensitive records, and `tool_type` its kind. They can only add protection: when your policy has a setting for the tool, the policy's is used. Wrapping twice is harmless. A non-callable raises `TypeError` |
 | `withheld_tools` | The set of tool names the last tool-definitions check withheld |
 | `session_id` | The session id in use |
 | `firewall` | The `AsyncFirewall` client |
 | `on_result(processor, phase, result)` | Event, for every check, with the phase and the verdict |
-| `on_blocked(processor, phase, result)` | Event, when the verdict is an enforced `BLOCK` (including a failed check that fails closed) |
-| `on_duress(processor, result)` | Event, on an enforced `DURESS` verdict, and when the duress word answers a challenge. Then `result` is the challenge's verify response (at a caller's message) or the SDK's `ChallengeResult` (at a tool call). It never holds the answer |
+| `on_blocked(processor, phase, result)` | Event, when a step is stopped and there is nothing left to wait for (including a check that couldn't be made) |
 
-Helpers and constants:
+Helpers:
 
 | Name | What it is |
 |---|---|
 | `tool_definitions_from(tools, *, server=None)` | Turns Pipecat tools into firewall definitions `{name, description, inputSchema}` (plus `server`). Takes a `ToolsSchema`, a list of `FunctionSchema` objects, direct functions, or plain dicts (`{"name", "description", "parameters"}`, a `{"type": "function", "function": {...}}` wrapper, or `input_schema`) |
 | `without_tools(tools, names)` | The same tools without the named ones, in the format they came in |
-| `NOT_AVAILABLE` | `"That isn't available right now."`: what the model or caller gets after duress |
-| `TOOL_RESULT_WITHHELD` | `"This tool result was withheld by the Autessa firewall."`: what the model gets in place of a stopped tool result |
 
-**When a check can't be done.** The processor pushes an `ErrorFrame` upstream and uses a stand-in verdict with reason `FIREWALL_ERROR`:
+**When a check can't be made.** The step is stopped, and an `ErrorFrame` goes upstream. The event handlers get a stand-in result with reason `FIREWALL_ERROR`.
 
-- Autessa was unavailable: a connection error, no answer within `timeout`, a server error (5xx), a 408 or 429 after the SDK's retries, or an answer that can't be read. Then `fail_open` decides: `False` (default) treats the point as an enforced `BLOCK`; `True` treats it as `ALLOW`.
-- Anything else fails closed whatever `fail_open` says: no key or a malformed key (`ConfigError`), a wrong key (401), out of credit (402), no permission (403), or a rejected request (400, 422 and other 4xx). The `ErrorFrame` says that `fail_open` doesn't apply.
+- `fail_open=True` lets the step through instead, but only when Autessa can't be reached, takes longer than `timeout`, is overloaded (429) or fails (5xx).
+- Anything else stops the step whatever `fail_open` says: no key or a wrong key, no permission, out of credit, a refused session, a rejected request, an answer that isn't a verdict, or a failed second check after the caller was verified. The `ErrorFrame` says that `fail_open` doesn't apply.
 - A challenge answer that can't be verified counts as not passed.
+
+**Alerts.** To react in your own system, for example when someone uses their duress word, read the firewall's events from a separate job with its own key (permission `AAF_MONITOR`): see [Alerts](https://github.com/Autessa-Inc/autessa-python/tree/main/packages/autessa-firewall#alerts) in the SDK.
 
 #### What you get back
 
@@ -341,7 +321,7 @@ Your event handlers get the SDK's `InspectResult`. The fields you will use:
 
 | Field or helper | Meaning |
 |---|---|
-| `action` | `ALLOW`, `FLAG`, `CHALLENGE`, `REQUIRE_APPROVAL`, `BLOCK` or `DURESS` |
+| `action` | `ALLOW`, `FLAG`, `CHALLENGE`, `REQUIRE_APPROVAL` or `BLOCK` |
 | `enforced` | `False` in monitor mode |
 | `reasons` | Codes such as `PROMPT_INJECTION`, `TOOL_WITHHELD`, `FIREWALL_ERROR` |
 | `findings`, `finding_kinds` | Details, and each finding's kind (for tool definitions: `TOOL_POISONING`, `DEFINITION_CHANGED`, `HIDDEN_INSTRUCTIONS`, `EXCESSIVE_PERMISSION`) |
@@ -349,30 +329,31 @@ Your event handlers get the SDK's `InspectResult`. The fields you will use:
 | `redacted_text` | The checked text with personal data masked, or `None` |
 | `challenge` | The challenge's `challenge_id` and `prompt` |
 | `withheld_tools` | Tools to hide, as `server/name` |
-| `event_id` | The logged event. On `REQUIRE_APPROVAL`, the approval id a person approves or rejects |
-| `blocked`, `needs_challenge`, `needs_approval`, `duress` | True for that enforced action |
-| `stops` | True when the step must not go ahead: an enforced `BLOCK`, `CHALLENGE` or `REQUIRE_APPROVAL`, or an enforced `DURESS` at a tool call or tool result |
+| `event_id` | The logged event. On `REQUIRE_APPROVAL`, the approval id an admin approves or rejects |
+| `blocked`, `needs_challenge`, `needs_approval` | Stopped for good, or waiting for the caller or an admin |
+| `stops` | True when the step must not go ahead as it is |
 | `warnings` | Plain sentences for your logs when a check the policy turns on can't work with what was sent (for example no subject id) |
 
 #### Key, permissions and limits
 
 - A developer key works. Set `AUTESSA_API_KEY` or pass `api_key=`.
-- Each check waits at most `timeout` seconds (3 by default).
+- An API key needs the `AAF_SESSION_START` permission, to start a signed session for each call. Without it, set `AUTESSA_SESSION_SECRET` to sign on your own server.
+- The processor gets the signed session when the call starts, so the first turn doesn't wait for it.
+- Each check waits at most `timeout` seconds (3 by default). A turn gets one more check only after a caller verified.
 - A challenge allows a limited number of tries, then locks for the conversation. With `subject_id`, tries and locks follow the person.
 - Tool pins (the firewall's memory of each tool definition) are approved only by a company admin, signed in to Autessa.
 - Tool calls are protected only for handlers you wrap: Pipecat gives a frame processor no way to stop a function call. A handler you don't wrap has its definition checked, but its calls and results run unchecked.
 
 #### Good to know
 
-- **A new account only flags.** Its default policy monitors: every check shows up in AI Application Firewall, but nothing is stopped and `on_blocked` doesn't fire. Set a policy to Enforce and add a rule, then pass `policy_name=`.
+- **Without a policy, nothing is checked.** Every result is `ALLOW`, with a warning in `result.warnings`. Create a policy in AI Application Firewall, set it to Enforce and add a rule.
 - **Give both processors the same `session_id`.** Left out, the input and output processors each make a different UUID, so checks that span the turn (verification, withheld tools, approvals, disclosure limits) don't line up.
 - **Register a tool that may ask to verify with `cancel_on_interruption=False`.** The caller's answer is a new turn, and Pipecat cancels a function call when the caller starts speaking. A call cancelled while it waits never runs; the answer still goes only to the firewall.
 - **Retrying a held call doesn't multiply approvals.** The same call in the same session returns the same approval id while it waits.
-- **`on_duress` is where you alert your team.** The server alerts it too. Never tell the caller.
 
 #### A complete example
 
-A voice bot on your computer with both directions checked, a protected tool, and alerts. Speech runs locally (Whisper, Kokoro); the LLM is Claude.
+A voice bot on your computer with both directions checked and a protected tool. Speech runs locally (Whisper, Kokoro); the LLM is Claude.
 
 ```python
 import asyncio
@@ -415,11 +396,8 @@ async def main() -> None:
     async def on_blocked(processor, phase, result):
         print("Blocked", phase, result.reasons)
 
-    @check_user.event_handler("on_duress")
-    async def on_duress(processor, result):
-        print("Duress signal in session", processor.session_id)  # page your team; never tell the caller
-
-    llm.register_function("send_payment", check_user.protect_tool(send_payment), cancel_on_interruption=False)
+    llm.register_function("send_payment", check_user.protect_tool(send_payment, tool_gated=True),
+                          cancel_on_interruption=False)
 
     context = LLMContext([{"role": "system", "content": "You help members send payments. Be brief."}])
     aggregators = LLMContextAggregatorPair(
@@ -969,17 +947,17 @@ The packages above call these Autessa features. This is a short tour; each SDK p
 
 **What it is.** Autessa's firewall for AI agents. It checks each point of a conversation (user input, tool definitions, tool calls, tool results, the final reply, voice) and catches prompt injection, data leaks, risky tool calls, poisoned tool definitions and cloned voices. It works with any model and any framework.
 
-**How it works.** Each check carries a session id (one per conversation), the phase and the content, and optionally a subject id and a policy name. Autessa runs its detection layers, applies a firewall policy (the company's default, or the named one) and returns a verdict. Every check is logged as an event under Firewall → Events.
+**How it works.** Each check carries a signed session id (one per conversation), the phase and the content, and optionally a subject id and a policy name. Autessa runs its detection layers, applies a firewall policy (the company's default, or the named one) and returns a verdict. Without a policy nothing is checked: the verdict is `ALLOW`, with a warning. Every check is logged as an event under Firewall → Events.
 
 **Configure it** in the Autessa web app under **AI Application Firewall**: set the policy to **Enforce**, add rules (for example a BLOCK rule for prompt injection), create named policies, and review pinned tool definitions. An Autessa CDK project can set an agent's policy in code with `FirewallPolicy`.
 
-**Verdicts.** `ALLOW`, `FLAG`, `CHALLENGE`, `REQUIRE_APPROVAL`, `BLOCK`, `DURESS`, with `enforced`, `reasons`, `findings`, `safe_reply`, `redacted_text`, `withheld_tools`, `challenge` and `event_id`.
+**Verdicts.** `ALLOW`, `FLAG`, `CHALLENGE`, `REQUIRE_APPROVAL`, `BLOCK`, with `instructions` (what to do), `enforced`, `reasons`, `findings`, `safe_reply`, `redacted_text`, `withheld_tools`, `challenge` and `event_id`.
 
 **Challenges** ask the person to prove who they are: today's word, a passphrase, an authenticator code or a push approval. A challenge allows a limited number of tries, then locks for the conversation.
 
 **Tool pins.** The first time the firewall sees a tool definition, it pins it. A changed definition is flagged `DEFINITION_CHANGED` until a company admin approves it.
 
-**Key.** A developer key.
+**Key.** A developer key, or an API key with the `AAF_SESSION_START` permission.
 
 ### SecurePass (call recording redaction)
 
@@ -1057,25 +1035,24 @@ Tests use fakes and mocked HTTP. They need no key and make no calls.
 | Term | Meaning |
 |---|---|
 | **Agent Cards** | Payment cards for AI agents. The agent asks to pay; Autessa checks limits and rules, a person approves when needed, and the agent gets a single-use card, a subscription card or a bill payment from the company's prepaid balance. |
-| **AI Application Firewall** | Autessa's firewall for AI agents. It checks user input, tool calls, tool results, replies, voice and tool definitions, and answers allow, flag, challenge, require approval, block or duress. Also the name of its page in the web app. |
+| **AI Application Firewall** | Autessa's firewall for AI agents. It checks user input, tool calls, tool results, replies, voice and tool definitions, and answers allow, flag, challenge, require approval or block. Also the name of its page in the web app. |
 | **API key** | A key a company admin creates in Settings → API keys, with chosen permissions (for example "Phone numbers", "Pay with Agent Cards"). Format `<keyId>:<secret>`. |
 | **CDK** | The Autessa Cloud Development Kit: manages all your Autessa resources as code, across as many tenants as you run. |
 | **Challenge** | A firewall verdict asking the person to prove who they are (today's word, a passphrase, an authenticator code or a push approval) before the step goes ahead. |
 | **Company admin** | A member who can create API keys and deploy keys, bind Agent Cards, and approve changed tool definitions. |
 | **Developer key** | Your own key from "Get a free API key". It acts as you and reaches only what you can open. Format `<keyId>:<secret>`. |
-| **Duress** | A firewall verdict meaning the person used their duress word. Look normal to them, but don't run the guarded step; tell the model only "That isn't available right now." |
 | **`EndFrame`** | The Pipecat frame that ends a pipeline normally. The redaction processor finalizes the recording, and the grader starts grading, when it arrives. `CancelFrame` ends it at once. |
-| **Enforce** | The firewall policy mode in which verdicts take effect. Until a policy is set to Enforce, it only reports (`enforced: false`). |
+| **Enforce** | The firewall policy mode in which verdicts take effect. |
 | **External agent** | A phone number routing (`EXTERNAL_AGENT`) that sends each call to your own websocket instead of an Autessa agent. |
-| **FLAG** | A firewall action: go on, but record the step for review. A new account's policy only flags. |
+| **FLAG** | A firewall action: go on, but record the step for review. |
 | **Monitor mode** | A firewall policy that is not enforcing: verdicts say what it would do, and nothing is stopped. |
 | **Phase** | The point of a turn a firewall check covers: `USER_INPUT`, `TOOL_CALL`, `TOOL_RESULT`, `FINAL_RESPONSE`, `VOICE`, `TOOL_DEFINITIONS`. |
 | **Processor** | A Pipecat pipeline step that receives frames and passes them on. |
 | **Safe reply** | The firewall policy's own reply to say instead of a blocked or challenged message (`safe_reply`). |
 | **SecurePass** | Autessa's redaction of call recordings: removes card numbers, bank details, SSNs and health data from audio and transcript, with signed audit evidence. Package name `redact`. |
-| **Session id** | Your id for one conversation, sent with every firewall check so checks that span calls line up. |
-| **Stops** | The SDK helper that says a step must not go ahead: an enforced BLOCK, CHALLENGE or REQUIRE_APPROVAL, or an enforced DURESS at a tool call or result. |
-| **Subject id** | Your stable id for the end user, sent to the firewall for unusual-request baselines and disclosure limits. |
+| **Session id** | One conversation for the firewall. You give your own id for the call; the SDK turns it into a signed one. |
+| **Stops** | The SDK helper that says a step must not go ahead as it is. |
+| **Subject id** | Your stable id for the end user, sent to the firewall for verification, approvals, unusual-request baselines and disclosure limits. |
 | **Tenant** | One company's space in Autessa, holding its tables, tools, agents, apps, keys and settings. The CDK names it by the company id. |
 | **Tool pin** | The firewall's memory of a tool definition the first time it saw it. A changed definition is flagged `DEFINITION_CHANGED` until a company admin approves it. |
 | **Withheld tool** | A tool the firewall said to hide after a tool-definitions check. The LLM isn't offered it, and a later call to it in the same session is blocked (`TOOL_WITHHELD`). |
