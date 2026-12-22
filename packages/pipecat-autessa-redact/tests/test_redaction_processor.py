@@ -155,6 +155,8 @@ async def test_upload_failure_never_breaks_the_call():
     assert any(isinstance(f, ErrorFrame) for f in up)
     assert down[-1].status == "FAILED" and "Bad chunk" in down[-1].error
     assert routes["finalize"].call_count == 0
+    if hasattr(proc._upload, "close"):  # older autessa-redact releases have none
+        assert proc._upload._spool.closed
 
 
 async def test_an_unreadable_result_fails_the_result_and_still_ends_the_call():

@@ -239,18 +239,28 @@ class AutessaRedactionProcessor(FrameProcessor):
             try:
                 await self._upload.write(data, channel)
             except (AutessaError, ValueError) as err:
+                self._close_upload()  # nothing more is sent, so don't keep the audio until the call ends
                 await self._fail(f"Could not upload call audio: {err}", err)
 
     async def _fail(self, message: str, err: Exception) -> None:
         self._error = message
         await self.push_error(message, exception=err)
 
+    def _close_upload(self) -> None:
+        """Delete the upload's temporary audio file, unless finishing already did."""
+        close = getattr(self._upload, "close", None)  # older autessa-redact releases have no close()
+        if close is not None:
+            close()
+
     async def _finish(self, *, cancelled: bool) -> None:
         self._done = True
         if self._worker is not None:
             await self._queue.put(None)
             await self._worker
-        result = await self._finalize(wait=self._wait and not cancelled)
+        try:
+            result = await self._finalize(wait=self._wait and not cancelled)
+        finally:
+            self._close_upload()
         self.result = result
         await self.push_frame(result)
         if self._on_result is not None:
@@ -291,6 +301,7 @@ class AutessaRedactionProcessor(FrameProcessor):
 
     async def cleanup(self) -> None:
         await super().cleanup()
+        self._close_upload()  # a call that ended without an EndFrame or CancelFrame
         if self._owns_redact:
             await self._redact.aclose()
 
