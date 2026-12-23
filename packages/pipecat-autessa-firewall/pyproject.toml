@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pipecat-autessa-firewall"
-version = "0.2.0"
+version = "0.2.1"
 description = "Autessa AI Application Firewall for Pipecat: check what callers say and what your bot says."
 readme = "README.md"
 license = "Apache-2.0"
@@ -21,7 +21,7 @@ classifiers = [
 ]
 dependencies = [
   "pipecat-ai>=1.15,<2",
-  "autessa-firewall>=0.2.0,<0.3",
+  "autessa-firewall>=0.2.1,<0.3",
 ]
 
 [project.urls]

@@ -2,7 +2,7 @@
 
 All notable changes to this package are listed here. This project uses semantic versioning.
 
-## Unreleased
+## 0.2.1 (unreleased)
 
 - When an upload fails during a call, or a call ends without an `EndFrame` or `CancelFrame`, `AutessaRedactionProcessor` deletes the temporary audio file. Needs `autessa-redact` later than 0.2.0; with 0.2.0 the file stays open until the processor is gone.
 

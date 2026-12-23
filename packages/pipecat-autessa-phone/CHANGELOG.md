@@ -2,6 +2,10 @@
 
 All notable changes to this package are listed here. This project uses semantic versioning.
 
+## 0.2.1 (unreleased)
+
+- No code changes. Released together with the other packages in this repo.
+
 ## 0.2.0 (2026-12-16)
 
 - Needs `autessa-phone` 0.2. No other changes.

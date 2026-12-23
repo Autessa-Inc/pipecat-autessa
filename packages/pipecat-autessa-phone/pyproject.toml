@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pipecat-autessa-phone"
-version = "0.2.0"
+version = "0.2.1"
 description = "Run a Pipecat bot on an Autessa phone number."
 readme = "README.md"
 license = "Apache-2.0"
@@ -21,7 +21,7 @@ classifiers = [
 ]
 dependencies = [
   "pipecat-ai[websocket]>=1.15,<2",
-  "autessa-phone>=0.2.0,<0.3",
+  "autessa-phone>=0.2.1,<0.3",
 ]
 
 [project.urls]

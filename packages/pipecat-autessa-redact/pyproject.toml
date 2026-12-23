@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pipecat-autessa-redact"
-version = "0.2.0"
+version = "0.2.1"
 description = "Autessa SecurePass for Pipecat: record calls and redact card numbers and other sensitive data from the full audio."
 readme = "README.md"
 license = "Apache-2.0"
@@ -21,7 +21,7 @@ classifiers = [
 ]
 dependencies = [
   "pipecat-ai>=1.15,<2",
-  "autessa-redact>=0.2.0,<0.3",
+  "autessa-redact>=0.2.1,<0.3",
 ]
 
 [project.urls]

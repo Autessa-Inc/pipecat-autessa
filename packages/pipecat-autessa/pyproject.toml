@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pipecat-autessa"
-version = "0.2.0"
+version = "0.2.1"
 description = "All the Autessa packages for Pipecat in one install."
 readme = "README.md"
 license = "Apache-2.0"
@@ -19,11 +19,11 @@ classifiers = [
   "Topic :: Multimedia :: Sound/Audio :: Speech",
 ]
 dependencies = [
-  "pipecat-autessa-firewall>=0.2.0,<0.3",
-  "pipecat-autessa-redact>=0.2.0,<0.3",
-  "pipecat-autessa-evals>=0.2.0,<0.3",
-  "pipecat-autessa-cards>=0.2.0,<0.3",
-  "pipecat-autessa-phone>=0.2.0,<0.3",
+  "pipecat-autessa-firewall>=0.2.1,<0.3",
+  "pipecat-autessa-redact>=0.2.1,<0.3",
+  "pipecat-autessa-evals>=0.2.1,<0.3",
+  "pipecat-autessa-cards>=0.2.1,<0.3",
+  "pipecat-autessa-phone>=0.2.1,<0.3",
 ]
 
 [project.urls]
