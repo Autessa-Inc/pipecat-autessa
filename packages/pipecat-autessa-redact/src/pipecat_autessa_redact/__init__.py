@@ -4,6 +4,6 @@
 
 from .processor import BOT_CHANNEL, USER_CHANNEL, AutessaRedactionProcessor, AutessaRedactionResult
 
-__version__ = "0.2.1"
+__version__ = "0.5.0"
 
 __all__ = ["AutessaRedactionProcessor", "AutessaRedactionResult", "USER_CHANNEL", "BOT_CHANNEL", "__version__"]

@@ -18,13 +18,6 @@ pipecat-autessa-phone = { workspace = true }
 pipecat-autessa-evals = { workspace = true }
 pipecat-autessa-cards = { workspace = true }
 pipecat-autessa = { workspace = true }
-# Until the 0.2 Autessa packages are on PyPI, take them from GitHub.
-autessa-core = { git = "https://github.com/Autessa-Inc/autessa-python", rev = "1363f3e21ced85667fb247d63abccf50dd8be7fa", subdirectory = "packages/autessa-core" }
-autessa-evals = { git = "https://github.com/Autessa-Inc/autessa-python", rev = "1363f3e21ced85667fb247d63abccf50dd8be7fa", subdirectory = "packages/autessa-evals" }
-autessa-firewall = { git = "https://github.com/Autessa-Inc/autessa-python", rev = "1363f3e21ced85667fb247d63abccf50dd8be7fa", subdirectory = "packages/autessa-firewall" }
-autessa-redact = { git = "https://github.com/Autessa-Inc/autessa-python", rev = "1363f3e21ced85667fb247d63abccf50dd8be7fa", subdirectory = "packages/autessa-redact" }
-autessa-phone = { git = "https://github.com/Autessa-Inc/autessa-python", rev = "1363f3e21ced85667fb247d63abccf50dd8be7fa", subdirectory = "packages/autessa-phone" }
-autessa-cards = { git = "https://github.com/Autessa-Inc/autessa-python", rev = "1363f3e21ced85667fb247d63abccf50dd8be7fa", subdirectory = "packages/autessa-cards" }
 
 [dependency-groups]
 dev = [

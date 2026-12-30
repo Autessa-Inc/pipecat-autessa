@@ -10,6 +10,7 @@ Install: pip install pipecat-autessa-firewall pipecat-autessa-redact pipecat-aut
 - Docs for LLMs: https://docs.autessa.com/llms.txt
 - Get an API key: https://builder.autessa.com/get-api-key
 - Key: the AUTESSA_API_KEY environment variable
+- Firewall: the AUTESSA_FIREWALL_ID environment variable, or `AutessaFirewallProcessor(firewall_id=...)`: the ID of your external agent in Autessa
 - Main import: from pipecat_autessa_firewall import AutessaFirewallProcessor
 
 ## Files

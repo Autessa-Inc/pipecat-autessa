@@ -2,7 +2,36 @@
 
 All notable changes to this package are listed here. This project uses semantic versioning.
 
-## 0.2.1 (unreleased)
+## 0.5.0 (unreleased)
+
+The processor works with one firewall config for each agent. **You have to change:**
+
+- Pass `firewall_id=` (or set `AUTESSA_FIREWALL_ID`): the ID of your external agent in Autessa. `policy_name` is gone. Without an ID the processor says so at the start, and every step is stopped.
+- `verified_message` is gone. A caller's message never waits for them to verify any more: the next protected tool does.
+- `timeout` is 30 seconds instead of 3, for a whole check with its second try, because a check with an AI review can take about 20. The caller hears silence meanwhile. With a client of your own, set it there.
+- `fail_open=True` no longer covers a 408 or a 429: too many requests or new conversations stop the step. A call or a result that was held stays held when Autessa can't be reached.
+- `redacted_text` never takes the place of a message, a reply or a tool's result any more. A reply that has to change comes from the agent's config (`REDACT`).
+- The actions are called `MONITOR`, `REDACT` and `VERIFY_FIRST`, and the methods `AUTHENTICATOR_CODE` and `WORD_OF_THE_DAY`.
+- A handler gets its arguments as a copy. Use `params.arguments`, never your own copy from elsewhere: something may have been taken out.
+
+New:
+
+- A tool call with a secret or a card number in it can run without it: the handler, the LLM's context and Pipecat's frames get the changed arguments.
+- The caller gets more than one try to verify, can say "never mind", and the question ends after a while. What they say between two questions isn't passed on.
+- Codes from the phone's keypad (`InputDTMFFrame`), which are in no transcript.
+- `ask` and `question_text`, to ask in your own way or your own words.
+- When Pipecat cancels a call because the caller answered, the model is told that it can make the same call again.
+- A result over a limit waits in memory until the caller has verified. The handler doesn't run twice.
+- `call_id`, `spoken` and `origin`, sent with every check. `tool_server` can be a dict with the server of each tool.
+- The event `on_tool_run` gets how each protected call went: how verifying ended, why somebody can't verify, and until when they are locked out.
+- Tools that were withheld come back when the agent's settings change, or when a list that couldn't be checked can be again.
+- Needs `autessa-firewall` 0.5.
+
+Fixed:
+
+- Withholding one tool no longer drops the handlers of the others that were given as functions, and provider tools (`custom_tools`) can be withheld too.
+
+## 0.2.1
 
 - No code changes. Released together with the other packages in this repo.
 

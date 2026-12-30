@@ -2,7 +2,11 @@
 
 All notable changes to this package are listed here. This project uses semantic versioning.
 
-## 0.2.1 (unreleased)
+## 0.5.0 (unreleased)
+
+- Needs `autessa-phone` 0.5, so it can be installed together with the firewall package.
+
+## 0.2.1
 
 - No code changes. Released together with the other packages in this repo.
 

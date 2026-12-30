@@ -81,8 +81,9 @@ Needs Pipecat 1.15 or later; tested with v1.15.0 and v1.16.0. Maintained by Aute
   too. `InputParams(error_role="system", run_llm_on_transfer_refused=True)` change how the note is added.
 - Run your bot with `PipelineParams(audio_in_sample_rate=8000, audio_out_sample_rate=8000)`.
 - Use the number's `AUDIO` mode. (`TEXT` mode, where Autessa does the speech, doesn't need Pipecat.)
-- Set `firewall=True` and `redact_after_call=True` on the number's routing to have Autessa check the
-  caller's voice and redact the recording after the call.
+- Set `firewall_id=` (your external agent in Autessa) and `redact_after_call=True` on the number's routing to have
+  Autessa check the caller's voice and redact the recording after the call. Then pass `call_id=call.call_id` to
+  `AutessaFirewallProcessor`, so what was heard on the call counts for its tools.
 
 ## Run the example
 

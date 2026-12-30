@@ -8,13 +8,13 @@ import asyncio
 import copy
 import dataclasses
 import functools
-import hashlib
 import io
 import json
 import uuid
 import wave
 from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from loguru import logger
@@ -24,6 +24,7 @@ from pipecat.frames.frames import (
     EndFrame,
     Frame,
     InputAudioRawFrame,
+    InputDTMFFrame,
     InterimTranscriptionFrame,
     InterruptionFrame,
     LLMContextFrame,
@@ -47,17 +48,27 @@ from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.aggregators.llm_response_universal import LLMUserAggregator
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
-from autessa.core import AutessaError
+from pydantic import PrivateAttr, RootModel
+
 from autessa.firewall import (
     DEFAULT_SAFE_REPLY,
+    RESULT_NOT_KEPT,
+    STEP_STILL_HELD,
+    UNCHECKED_RESULT,
+    AsyncAskToVerify,
     AsyncFirewall,
+    CheckOptions,
     Decision,
     InspectResult,
+    ToolRun,
+    VerifyAnswer,
+    VerifyQuestion,
+    WaitingCall,
     check_conversation_id,
     decide,
     fail_mode_applies,
+    is_never_mind,
     is_signed_session_id,
-    withheld_tool_names,
 )
 
 __all__ = ["AutessaFirewallProcessor", "tool_definitions_from", "without_tools"]
@@ -65,18 +76,26 @@ __all__ = ["AutessaFirewallProcessor", "tool_definitions_from", "without_tools"]
 Check = Literal["input", "output", "both"]
 ToolHandler = Callable[[Any], Awaitable[None]]
 
-DEFAULT_VERIFIED_MESSAGE = "Thanks, you're verified."
-DEFAULT_CHALLENGE_PROMPT = "Before I go on, I need to verify you."
-#: What the model gets for a stopped tool call or result when the decision carries no text of its own.
-_STOPPED_TOOL = {
-    phase: decide({"action": "BLOCK"}, phase=phase).tool_result or "" for phase in ("TOOL_CALL", "TOOL_RESULT")
-}
+DEFAULT_TIMEOUT = 30.0
+#: Tries for one check. Fewer than the SDK's own, because the caller hears silence meanwhile.
+MAX_ATTEMPTS = 2
+DEFAULT_QUESTION = "Before I go on, I need to verify you."
+_AGAIN = {"WRONG_ANSWER": "That didn't match.", "EXPIRED": "That took too long."}
 #: Seconds of quiet (no new final transcript, and the caller not speaking) that end the caller's turn
-#: while a challenge waits. Speech to text can send one answer as several final pieces; every piece
+#: while a question waits. Speech to text can send one answer as several final pieces; every piece
 #: until then is part of the same answer, which is verified once.
 ANSWER_WAIT = 1.0
+#: The same while no piece has come yet: speech to text can be this late.
+LATE_WORDS = 3.0
+#: A code from the keypad ends with "#", or after this many seconds without another key.
+KEYPAD_PAUSE = 4.0
+#: How long the same code is still kept back when Pipecat's ``DTMFAggregator`` sends it as a transcript.
+KEYPAD_ECHO = 10.0
 #: The longest a tool's result waits for the caller's turn to end, when that turn's words are not passed on.
 RESULT_WAIT = 8.0
+#: What the model reads after the caller cut off a call by answering its question. It says nothing about the answer.
+_ANSWERED = "[The caller has answered the verification question. If they still want this, make the same call again.]"
+_DECLINED = "[The caller doesn't want to verify now, so this wasn't done.]"
 #: A provisional transcript of eager turn strategies (Pipecat 1.17+), or None on older Pipecat.
 _EAGER_TRANSCRIPTION = getattr(_frames, "EagerTranscriptionFrame", None)
 #: Frames that can make the context aggregator after this processor run the LLM. Before passing one on,
@@ -105,14 +124,21 @@ def _schema_of(obj: Any) -> dict[str, Any]:
     return schema
 
 
-def tool_definitions_from(tools: Any, *, server: str | None = None) -> list[dict[str, Any]]:
+def _given(tools: Any) -> bool:
+    return tools is not None and type(tools).__name__ not in ("NotGiven", "_NotGiven")
+
+
+def tool_definitions_from(
+    tools: Any, *, server: str | Mapping[str, str] | None = None
+) -> list[dict[str, Any]]:
     """Turn Pipecat tools into firewall tool definitions ``{name, description, inputSchema}``.
 
     Accepts a ``ToolsSchema``, a list of ``FunctionSchema`` objects, direct
     functions, or plain dicts (``{"name", "description", "parameters"}``, a
     ``{"type": "function", "function": {...}}`` wrapper, or ``input_schema``).
+    ``server`` is the MCP server they are on, or a dict with the server of each.
     """
-    if tools is None or type(tools).__name__ == "NotGiven":
+    if not _given(tools):
         return []
     items: list[Any] = []
     if hasattr(tools, "standard_tools"):
@@ -146,8 +172,9 @@ def tool_definitions_from(tools: Any, *, server: str | None = None) -> list[dict
             d = {"name": item.__name__, "description": doc[0] if doc else "", "inputSchema": {"type": "object"}}
         else:
             continue
-        if server:
-            d["server"] = server
+        on = server.get(str(d["name"])) if isinstance(server, Mapping) else server
+        if on:
+            d["server"] = on
         out.append(d)
     return out
 
@@ -166,18 +193,23 @@ def _tool_name(item: Any) -> str | None:
 def without_tools(tools: Any, names: set[str]) -> Any:
     """``tools`` with the named tools left out, in the same format it came in.
 
-    Works for a ``ToolsSchema`` (its standard tools), a list of tools, or a
-    single tool (which becomes an empty list when it is withheld).
+    Works for a ``ToolsSchema``, a list of tools, or a single tool (which
+    becomes an empty list when it is withheld).
     """
-    if not names or tools is None or type(tools).__name__ == "NotGiven":
+    if not names or not _given(tools):
         return tools
     if hasattr(tools, "standard_tools"):
         kept = [t for t in (tools.standard_tools or []) if _tool_name(t) not in names]
-        try:
-            return type(tools)(standard_tools=kept, custom_tools=getattr(tools, "custom_tools", None))
-        except TypeError:
-            tools.standard_tools = kept
-            return tools
+        custom = {
+            kind: [t for t in group or [] if _tool_name(t) not in names]
+            for kind, group in (getattr(tools, "custom_tools", None) or {}).items()
+        }
+        out = type(tools)(standard_tools=kept, custom_tools={k: g for k, g in custom.items() if g} or None)
+        # So that the LLM service still finds the handlers of the ones that stay.
+        functions = getattr(tools, "direct_functions", None)
+        if functions and hasattr(out, "_direct_functions"):
+            out._direct_functions = [d for d in functions if d.name not in names]
+        return out
     if isinstance(tools, Mapping):
         return [] if _tool_name(tools) in names else tools
     if isinstance(tools, Iterable) and not isinstance(tools, (str, bytes)):
@@ -185,19 +217,8 @@ def without_tools(tools: Any, names: set[str]) -> Any:
     return [] if _tool_name(tools) in names else tools
 
 
-def _fingerprint(defs: list[dict[str, Any]]) -> str:
-    return hashlib.sha256(json.dumps(defs, sort_keys=True, default=str).encode()).hexdigest()
-
-
-def _redacted(result: InspectResult) -> str | None:
-    """The checked text with personal data masked, to use in place of the original.
-
-    None when the server masked nothing, and in monitor mode (``enforced`` False),
-    where nothing is changed.
-    """
-    if result.enforced is False:
-        return None
-    return result.redacted_text
+def _no_tools(tools: Any) -> Any:
+    return type(tools)(standard_tools=[]) if hasattr(tools, "standard_tools") else []
 
 
 def _wav(pcm: bytes, sample_rate: int, channels: int) -> bytes:
@@ -218,13 +239,34 @@ def _jsonable(value: Any) -> Any:
         return str(value)
 
 
-def _with_result_callback(params: Any, result_callback: Any) -> Any:
-    """A copy of Pipecat's ``FunctionCallParams`` with another ``result_callback``."""
-    if dataclasses.is_dataclass(params) and not isinstance(params, type):
-        return dataclasses.replace(params, result_callback=result_callback)
-    params = copy.copy(params)
-    params.result_callback = result_callback
-    return params
+class _Output(RootModel[Any]):
+    """What a tool gave back, as plain JSON. It is checked, and can wait, in this form."""
+
+    _original: Any = PrivateAttr(None)
+
+
+def _output(original: Any) -> _Output:
+    output = _Output(_jsonable(original))
+    output._original = original
+    return output
+
+
+def _same(a: Any, b: Any) -> bool:
+    return json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
+
+
+def _question_text(question: VerifyQuestion) -> str:
+    return " ".join(filter(None, [_AGAIN.get(question.again or ""), question.prompt or DEFAULT_QUESTION]))
+
+
+def _seconds_left(question: VerifyQuestion) -> float:
+    """How long a question can still be answered, between 1 and 10 minutes."""
+    try:
+        ends = datetime.fromisoformat(str(question.expires_at))
+        left = (ends if ends.tzinfo else ends.replace(tzinfo=UTC)).timestamp() - datetime.now().timestamp()
+    except ValueError:
+        return 600.0
+    return min(600.0, max(60.0, left))
 
 
 class _EmptyUserTurns:
@@ -252,13 +294,23 @@ class _EmptyUserTurns:
 
 
 @dataclass
-class _Question:
-    """A verification question the bot asked. The caller's next turn is the answer."""
+class _Asking:
+    """The caller is being asked to verify for one tool call.
 
-    result: InspectResult
-    passed: asyncio.Future[bool]
-    message: dict[str, Any] | None = None  # the held message, when it is a message that waits
-    verifying: bool = False
+    While the processor has one of these, nothing the caller says or types is passed on: also not while an answer is
+    checked, or between two questions.
+    """
+
+    question: VerifyQuestion | None = None  # the one that is open
+    answer: asyncio.Future[VerifyAnswer] | None = None
+    parts: list[str] = field(default_factory=list)
+    keys: str = ""
+    typing: bool = False  # they use the keypad, so what is heard meanwhile doesn't count
+    left: bool = False  # the tool call is gone, and nobody waits any more
+
+
+class _NoResult(Exception):
+    """The handler ended without giving a result. It can still do that later."""
 
 
 class AutessaFirewallProcessor(FrameProcessor):
@@ -273,118 +325,152 @@ class AutessaFirewallProcessor(FrameProcessor):
     * **User input:** each final ``TranscriptionFrame`` is checked as
       ``USER_INPUT`` before it reaches the LLM. A stopped message is dropped,
       the LLM's context gets a short note in its place, and the bot says the
-      policy's reply. When the firewall masked personal data in a message
-      (``redacted_text``), the masked text goes on instead. An
-      ``EagerTranscriptionFrame`` is dropped, so nothing reaches the LLM
-      before its committed transcript is checked.
-    * **Verification:** when the firewall asks who the caller is (at a message
-      or a protected tool call), the bot asks the question and the step waits.
-      The caller's next turn is the answer: every piece of it, until they have
-      been quiet for :data:`ANSWER_WAIT` seconds. It goes only to the
-      firewall. If it passes, the same step is checked again, once, and only
-      the new answer counts. Otherwise the step is stopped. Needs a
-      ``subject_id``, and a processor that hears the caller.
+      reply from the agent's config. An ``EagerTranscriptionFrame`` is
+      dropped, so nothing reaches the LLM before its committed transcript is
+      checked.
     * **Bot output:** the LLM's text for a turn is held until the turn ends,
       then checked as ``FINAL_RESPONSE``. A stopped reply is replaced with the
-      policy's reply (or dropped with ``drop_blocked=True``), a masked one
-      with the masked text.
+      config's reply (or dropped with ``drop_blocked=True``). When something
+      had to be taken out, the rest is said.
     * **Voice** (``voice=True``): the user's audio for each turn is checked
       as ``VOICE`` for cloned or synthetic voices, in the background. It never
       stops the turn: the firewall applies it at the next protected tool.
     * **Tool definitions:** tools passed as ``tools=`` (checked at start),
       tools in an ``LLMSetToolsFrame`` and the tools on the LLM's context are
-      checked as ``TOOL_DEFINITIONS`` when they change. The context's tools are
-      checked wherever the context passes this processor (an
-      ``LLMContextFrame``, either way), and, by a processor before the user
-      context aggregator (the input processor in the usual layout), at start
-      and before each frame that can make that aggregator run the LLM. The
-      tools the firewall withholds are taken off the frame or the context; the
-      rest go through. :attr:`withheld_tools` lists the names withheld so far.
+      checked as ``TOOL_DEFINITIONS`` when they or the agent's settings
+      change. The context's tools are checked wherever the context passes this
+      processor (an ``LLMContextFrame``, either way), and, by a processor
+      before the user context aggregator (the input processor in the usual
+      layout), at start and before each frame that can make that aggregator
+      run the LLM. The tools the firewall withholds are taken off the frame or
+      the context; the rest go through. :attr:`withheld_tools` lists the names
+      withheld now.
     * **Tool calls** (opt-in, per handler): wrap a handler with
       :meth:`protect_tool` when you register it. Pipecat gives a frame
       processor no way to stop a tool call, so a handler you don't wrap is
       never stopped.
+    * **Verification:** when a protected tool has to wait for the caller to
+      verify, the bot asks, and the caller's next turn or the digits they
+      enter on the keypad are the answer. It goes only to the firewall. They
+      are asked again after a wrong answer. Needs a ``subject_id``, and a
+      processor that hears the caller.
 
-    In monitor mode (``enforced`` False in the result) nothing is stopped,
-    masked or withheld: every check is recorded and the conversation goes on.
+    When something is only recorded (``MONITOR``), the conversation goes on
+    as it is.
 
-    Event handlers: ``on_result(processor, phase, result)`` for every check,
-    and ``on_blocked(processor, phase, result)`` when a step is stopped and
-    there is nothing left to wait for.
+    Event handlers: ``on_result(processor, phase, result)`` for every check of
+    a message, a reply, the voice, a tool call and a tool result,
+    ``on_blocked(processor, phase, result)`` when a step is stopped, and
+    ``on_tool_run(processor, tool_name, run)`` after every protected tool call:
+    the ``ToolRun`` says how verifying ended and why somebody can't.
 
     Args:
+        firewall_id: Which external agent this is: its firewall config in
+            Autessa decides. Defaults to ``AUTESSA_FIREWALL_ID``. Without one
+            nothing can be checked, so every step is stopped.
         session_id: Your conversation id, at least 8 characters, different for
             each call. Give the input and output processors the same one. Left
             out, a random UUID is made for each conversation (at every
             ``StartFrame``). An id that can't stand for one conversation
             (``demo``, for example) raises a ``ValidationError``.
+        subject_id: Your own id for the caller, the same one for the whole
+            call. Take it from your server, never from the browser or the
+            model: Autessa can't check that it is the right person. Without it
+            nobody can verify, and limits for each person can't count.
+        call_id: On a phone call to an Autessa number: the one you got when the
+            call started. Without it, what was heard on the call can't hold a
+            tool, and a message is charged twice.
+        spoken: The person speaks (True, the default). A question is then
+            worded for it.
+        origin: Where the person is: ``ip``, ``country``, ``userAgent``.
         check: ``input``, ``output`` or ``both`` (when one instance sees both).
         firewall: An ``AsyncFirewall`` to use, for example one with a
             ``session_secret``. Otherwise one is made from ``api_key`` (or
-            ``AUTESSA_API_KEY``) and ``policy_name``.
-        subject_id: Your stable id for the caller or user. Verification and
-            approvals need it.
+            ``AUTESSA_API_KEY``) and ``timeout``.
         blocked_message: What the bot says for a stopped message or reply when
             the firewall sends no reply of its own.
-        verified_message: What the bot says when an answer passes, or None.
         drop_blocked: Say nothing for a stopped message or reply.
         voice: Also check the user's voice each turn.
         tools: Tools to check at start (any Pipecat tools format).
-        tool_server: A name for where the tools come from (for example an MCP
-            server). Sent with the definitions, and with protected tool calls.
+        tool_server: The name of the MCP server the tools come from, or a dict
+            with the server of each tool that is on one. Leave it out for
+            tools of your own app.
         fail_open: Let a step through when Autessa can't be reached, times out
             or fails. False (the default) stops it. Any other error (a wrong
-            key, a refused session, an answer that isn't a verdict) always
-            stops the step. Either way an ``ErrorFrame`` goes upstream.
-        timeout: Seconds to wait for each firewall check (default 3, so a slow
-            check never leaves a caller in silence for long). A check that
-            takes longer counts as one that timed out. ``None`` waits as long
-            as the client does.
+            key, a refused session, an answer that isn't a verdict, a step
+            that was already held) always stops the step. Either way an
+            ``ErrorFrame`` goes upstream.
+        ask: Ask the caller to verify your own way: gets a ``VerifyQuestion``
+            and returns the answer (a text or a ``VerifyAnswer``), or None for
+            never mind. Can be a coroutine function. Left out, the bot asks.
+        question_text: What the bot says for a ``VerifyQuestion``, to word it
+            yourself.
+        timeout: The most seconds one check may take, a second try included
+            (default 30). The caller hears silence meanwhile. A
+            check with an AI review can take about 20, so with less than 25
+            you can miss a BLOCK. For a client of your own, set it there.
     """
 
     def __init__(
         self,
         *,
+        firewall_id: str | None = None,
         session_id: str | None = None,
+        subject_id: str | None = None,
+        call_id: str | None = None,
+        spoken: bool = True,
+        origin: Mapping[str, Any] | None = None,
         check: Check = "both",
         firewall: AsyncFirewall | None = None,
         api_key: str | None = None,
-        policy_name: str | None = None,
-        subject_id: str | None = None,
         blocked_message: str = DEFAULT_SAFE_REPLY,
-        verified_message: str | None = DEFAULT_VERIFIED_MESSAGE,
         drop_blocked: bool = False,
         voice: bool = False,
         tools: Any = None,
-        tool_server: str | None = None,
+        tool_server: str | Mapping[str, str] | None = None,
         fail_open: bool = False,
-        timeout: float | None = 3.0,
+        ask: AsyncAskToVerify | None = None,
+        question_text: Callable[[VerifyQuestion], str] | None = None,
+        timeout: float | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
         if check not in ("input", "output", "both"):
             raise ValueError("check must be input, output or both.")
         if timeout is not None and timeout <= 0:
-            raise ValueError("timeout must be more than 0, or None.")
+            raise ValueError("timeout must be more than 0.")
+        if timeout is not None and firewall is not None:
+            raise ValueError("Set the timeout on the AsyncFirewall you pass.")
         if session_id is not None and not is_signed_session_id(session_id):
             check_conversation_id(session_id)
         self._owns_firewall = firewall is None
-        self._fw = firewall or AsyncFirewall(api_key, policy_name=policy_name)
+        self._fw = firewall or AsyncFirewall(
+            api_key, firewall_id=firewall_id, timeout=timeout or DEFAULT_TIMEOUT, max_attempts=MAX_ATTEMPTS
+        )
+        self.firewall_id = self._fw.firewall_id if firewall_id is None else firewall_id
+        if not (self.firewall_id or "").strip():
+            logger.error(
+                "The Autessa firewall has no firewall_id, so every step will be stopped. Pass firewall_id=, or set "
+                "AUTESSA_FIREWALL_ID. It is on the agent's page in Autessa."
+            )
         self._fixed_session = session_id
         self.session_id = session_id or str(uuid.uuid4())
         self.withheld_tools: set[str] = set()
         self._check = check
         self._subject_id = subject_id
+        self._call_id = call_id
+        self._spoken = spoken
+        self._origin = origin
         self._blocked_message = blocked_message
-        self._verified_message = verified_message
         self._drop_blocked = drop_blocked
         self._voice = voice
         self._tools = tools
         self._tool_server = tool_server
         self._fail_open = fail_open
-        self._timeout = timeout
-        #: Tool sets already checked: the last one checked, and the same set without the tools it withheld.
-        self._tools_fingerprints: set[str] = set()
+        self._ask = ask
+        self._question_text = question_text or _question_text
+        #: The tools of a list that was withheld as a whole. Pipecat keeps nothing in place of an empty list.
+        self._emptied: Any = None
         self._started = False
         self._tasks: set[asyncio.Task] = set()
         # output aggregation
@@ -392,10 +478,10 @@ class AutessaFirewallProcessor(FrameProcessor):
         self._held: list[Frame] = []
         self._text: list[str] = []
         # verification
-        self._question: _Question | None = None
-        self._answer_parts: list[str] = []
-        self._awaiting_answer = False  # the turn that was challenged has ended: the next turn is the answer
+        self._asking: _Asking | None = None
         self._answer_timer: asyncio.Task | None = None
+        self._leave_timer: asyncio.TimerHandle | None = None
+        self._last_code: tuple[str, float] = ("", 0.0)
         self._caller_speaking = False
         self._kept_back = False  # words of the caller's current turn are being checked, or were not passed on
         self._turn_over = asyncio.Event()  # cleared while the context aggregator has a caller's turn open
@@ -405,7 +491,7 @@ class AutessaFirewallProcessor(FrameProcessor):
         self._audio = bytearray()
         self._audio_rate = 16000
         self._audio_channels = 1
-        for event in ("on_result", "on_blocked"):
+        for event in ("on_result", "on_blocked", "on_tool_run"):
             self._register_event_handler(event)
 
     @property
@@ -414,71 +500,51 @@ class AutessaFirewallProcessor(FrameProcessor):
 
     # -- checks --------------------------------------------------------------
 
-    async def _inspect(self, phase: str, *, again: bool = False, **fields: Any) -> InspectResult:
-        """Ask the firewall about one step. A check that can't be made is a BLOCK, unless ``fail_open`` applies.
+    def _about(self) -> CheckOptions:
+        """What every check says about the conversation."""
+        about: CheckOptions = {"voice": self._spoken}
+        if self.firewall_id is not None:
+            about["firewall_id"] = self.firewall_id
+        if self._subject_id is not None:
+            about["subject_id"] = self._subject_id
+        if self._call_id is not None:
+            about["call_id"] = self._call_id
+        if self._origin is not None:
+            about["origin"] = self._origin
+        return about
 
-        ``again``: the second check, after the caller passed. Passing alone never runs a step, so ``fail_open``
-        doesn't apply to it.
+    async def _check_step(self, phase: str, **fields: Any) -> tuple[InspectResult, Decision]:
+        """Check a message, a reply or the voice, and say what to do about it.
+
+        A check that can't be made is a BLOCK, unless ``fail_open`` applies.
         """
         try:
-            result = await asyncio.wait_for(
-                self._fw.inspect(self.session_id, phase, subject_id=self._subject_id, **fields),  # type: ignore[arg-type]
-                timeout=self._timeout,
-            )
+            result = await self._fw.inspect(self.session_id, phase, **self._about(), **fields)  # type: ignore[arg-type]
         except Exception as err:  # noqa: BLE001 - whatever went wrong, the step wasn't checked
-            if isinstance(err, AutessaError) and err.code.startswith("CONVERSATION_ID_"):
-                raise
-            applies = fail_mode_applies(err) and not again
-            why = f"no answer within {self._timeout} seconds" if isinstance(err, TimeoutError) else str(err)
-            message = f"Autessa firewall check failed ({phase}): {why}"
-            if self._fail_open and not applies:
-                message += " fail_open doesn't apply here: the step was stopped."
-            await self.push_error(message, exception=err)
-            action = "ALLOW" if self._fail_open and applies else "BLOCK"
+            passes = await self._report_failure(phase, err)
+            action = "ALLOW" if passes else "BLOCK"
             result = InspectResult.model_validate({"action": action, "enforced": True, "reasons": ["FIREWALL_ERROR"]})
         await self._call_event_handler("on_result", phase, result)
-        return result
-
-    async def _check_step(
-        self, phase: str, fields: dict[str, Any], *, can_verify: bool = False, can_approve: bool = False, again: bool = False
-    ) -> tuple[InspectResult, Decision]:
-        """Check one step. Returns the firewall's result and what to do about it.
-
-        When the decision holds for ``VERIFY``, :meth:`_ask` the caller and go on with :meth:`_after_answer`.
-        """
-        result = await self._inspect(phase, again=again, **fields)
-        # Asking needs a caller this processor hears, someone to verify, and a challenge to answer.
-        can_verify = bool(
-            can_verify
-            and self._check != "output"
-            and self._subject_id
-            and result.challenge
-            and result.challenge.challenge_id
-        )
-        return result, await self._decide(phase, result, can_verify=can_verify, can_approve=can_approve)
-
-    async def _after_answer(
-        self,
-        question: _Question,
-        phase: str,
-        result: InspectResult,
-        fields: dict[str, Any],
-        *,
-        can_approve: bool = False,
-    ) -> tuple[InspectResult, Decision]:
-        """Wait for the answer. A pass checks the same step again, once; anything else follows the first result."""
-        if await asyncio.shield(question.passed):
-            return await self._check_step(phase, fields, can_approve=can_approve, again=True)
-        return result, await self._decide(phase, result, can_approve=can_approve)
-
-    async def _decide(
-        self, phase: str, result: InspectResult, *, can_verify: bool = False, can_approve: bool = False
-    ) -> Decision:
         verdict = result if result.safe_reply else result.model_copy(update={"safe_reply": self._blocked_message})
-        d = decide(verdict, phase=phase, can_verify=can_verify, can_approve=can_approve)
-        if d.hold is None and (not d.proceed or d.withheld_tools):
+        d = decide(verdict, phase=phase)
+        if not d.proceed and not (phase == "FINAL_RESPONSE" and result.action == "REDACT"):
             await self._call_event_handler("on_blocked", phase, result)
-        return d
+        return result, d
+
+    async def _report_failure(self, phase: str, err: Exception) -> bool:
+        """Send an ``ErrorFrame`` about a check that couldn't be made. True when the step goes on without it."""
+        passes = self._fail_open and fail_mode_applies(err)
+        held = getattr(err, "code", None) == STEP_STILL_HELD
+        # The reason a question or an answer failed can quote what the caller said.
+        why = "the caller had to verify, and that couldn't be finished" if held else str(err) or type(err).__name__
+        message = f"Autessa firewall check failed ({phase}): {why}"
+        if self._fail_open and not passes:
+            message += " fail_open doesn't apply here: the step was stopped."
+        if held:
+            await self.push_error(message)
+        else:
+            await self.push_error(message, exception=err)
+        return passes
 
     async def _start_session(self) -> None:
         """Get the signed session id before the caller speaks, so the first turn doesn't wait for it."""
@@ -507,13 +573,13 @@ class AutessaFirewallProcessor(FrameProcessor):
             if self._fixed_session is None and self._started:
                 self.session_id = str(uuid.uuid4())
             self._started = True
-            self._tools_fingerprints = set()
+            self._emptied = None
             self._kept_back = False
             self._turn_over.set()
             self._watch_empty_turns()
             await self.push_frame(frame, direction)
             if self._tools is not None:
-                await self._check_tools(self._tools)
+                await self._offered(self._tools)
             await self._check_downstream_context_tools()
             self._run(self._start_session(), "start_session")
             return
@@ -531,6 +597,9 @@ class AutessaFirewallProcessor(FrameProcessor):
             await self._track_turn(frame)
             if self._voice:
                 self._collect_voice(frame)
+            if isinstance(frame, InputDTMFFrame) and self._asking is not None:
+                await self._take_key(self._asking, str(frame.button.value))
+                return  # it can be part of a code
 
         if direction != FrameDirection.DOWNSTREAM:
             await self.push_frame(frame, direction)
@@ -547,16 +616,15 @@ class AutessaFirewallProcessor(FrameProcessor):
             return
 
         if isinstance(frame, LLMSetToolsFrame):
-            withheld = await self._check_tools(frame.tools)
-            if withheld:
-                frame.tools = without_tools(frame.tools, withheld)
+            self._emptied = None
+            frame.tools = await self._offered(frame.tools)
             await self.push_frame(frame, direction)
             return
 
         if hears_caller:
             if _EAGER_TRANSCRIPTION is not None and isinstance(frame, _EAGER_TRANSCRIPTION):
                 return  # never checked, so never passed on: the committed transcript follows
-            if self._question is not None and isinstance(frame, (InterimTranscriptionFrame, TranslationFrame)):
+            if self._asking is not None and isinstance(frame, (InterimTranscriptionFrame, TranslationFrame)):
                 return  # it can be part of the answer
             if isinstance(frame, TranscriptionFrame):
                 await self._handle_transcription(frame)
@@ -581,33 +649,46 @@ class AutessaFirewallProcessor(FrameProcessor):
 
         await self.push_frame(frame, direction)
 
-    async def _check_tools(self, tools: Any) -> set[str]:
-        """Check tool definitions; return the names to withhold (empty in monitor mode)."""
-        defs = tool_definitions_from(tools, server=self._tool_server)
-        if not defs:
-            return set()
-        fp = _fingerprint(defs)
-        if fp in self._tools_fingerprints:
-            return set(self.withheld_tools & {d["name"] for d in defs})
-        result, _ = await self._check_step("TOOL_DEFINITIONS", {"tools": defs})
-        withheld = withheld_tool_names(result, defs)
-        if withheld:
-            reasons = ", ".join(result.finding_kinds or result.reasons or []) or "policy"
-            names = ", ".join(sorted(withheld))
-            await self.push_error(f"Autessa firewall withheld tools: {names} ({reasons}).")
+    # -- the tools the LLM is offered --------------------------------------------
+
+    async def _offered(self, tools: Any) -> Any:
+        """The tools the LLM may have, in the format they came in. A list that can't be checked offers none."""
+        before = getattr(tools, "_autessa_before", None)
+        if before is not None and before[1] == [id(t) for t in tools.standard_tools]:
+            tools = before[0]  # with the ones that were withheld last time: the settings may have changed
+        definitions = tool_definitions_from(tools, server=self._tool_server)
+        if not definitions:
+            return tools
+        try:
+            kept = {id(d) for d in await self._fw.tools_to_offer(self.session_id, definitions, **self._about())}
+        except Exception as err:  # noqa: BLE001 - whatever went wrong, the list wasn't cleared
+            passes = await self._report_failure("TOOL_DEFINITIONS", err)
+            kept = {id(d) for d in definitions} if passes else set()
+        withheld = {d["name"] for d in definitions if id(d) not in kept}
+        if withheld and withheld != self.withheld_tools:
+            await self.push_error(f"Autessa firewall withheld tools: {', '.join(sorted(withheld))}.")
         self.withheld_tools = withheld
-        # What goes on is this set without the withheld tools, which was checked as part of this one.
-        self._tools_fingerprints = {fp, _fingerprint([d for d in defs if d["name"] not in withheld])}
-        return withheld
+        if not withheld:
+            return tools
+        if not kept:
+            self._emptied = tools
+            return _no_tools(tools)
+        offered = without_tools(tools, withheld)
+        if hasattr(offered, "standard_tools"):
+            offered._autessa_before = (tools, [id(t) for t in offered.standard_tools])
+        return offered
 
     async def _check_context_tools(self, context: Any) -> None:
         """Check the tools on an LLM context, and take the withheld ones off it."""
         tools = getattr(context, "tools", None)
-        if tools is None:
-            return
-        withheld = await self._check_tools(tools)
-        if withheld:
-            self._set_context_tools(context, without_tools(tools, withheld))
+        if not _given(tools):
+            if self._emptied is None:
+                return
+            tools = self._emptied
+        self._emptied = None
+        offered = await self._offered(tools)
+        if offered is not getattr(context, "tools", None):
+            self._set_context_tools(context, offered)
 
     def _downstream_aggregator(self) -> LLMUserAggregator | None:
         """The user context aggregator after this processor, if there is one."""
@@ -680,31 +761,39 @@ class AutessaFirewallProcessor(FrameProcessor):
             await self._start_answer_timer()
         elif isinstance(frame, (EndFrame, CancelFrame)):
             await self._stop_answer_timer()
-            self._answer_parts = []
+            self._nobody_waits(self._asking)
 
-    async def _start_answer_timer(self) -> None:
-        """(Re)start the wait for the caller's turn to end, while a question waits and they are quiet."""
+    async def _start_answer_timer(self, *, after_key: bool = False) -> None:
+        """(Re)start the wait for the end of an answer, while one is awaited and the caller is quiet."""
         await self._stop_answer_timer()
-        if self._question is not None and not self._caller_speaking:
-            self._answer_timer = self._run(self._answer_wait(), "answer_wait")
+        asking = self._asking
+        if asking is None:
+            return
+        if asking.typing:
+            if asking.keys or after_key:
+                self._answer_timer = self._run(self._answer_wait(KEYPAD_PAUSE), "answer_wait")
+        elif not self._caller_speaking and (asking.parts or asking.left):
+            wait = ANSWER_WAIT if asking.parts else LATE_WORDS
+            self._answer_timer = self._run(self._answer_wait(wait), "answer_wait")
 
     async def _stop_answer_timer(self) -> None:
         timer, self._answer_timer = self._answer_timer, None
         if timer is not None:
             await self.cancel_task(timer)
 
-    async def _answer_wait(self) -> None:
-        await asyncio.sleep(ANSWER_WAIT)
-        self._answer_timer = None  # from here on, new speech doesn't cancel the verify below
-        question = self._question
-        if question is None or question.verifying:
+    async def _answer_wait(self, seconds: float) -> None:
+        await asyncio.sleep(seconds)
+        self._answer_timer = None  # from here on, new speech doesn't cancel what follows
+        asking = self._asking
+        if asking is None:
             return
-        if not self._awaiting_answer:
-            self._awaiting_answer = True  # the challenged turn is over; the next turn is the answer
-            return
-        parts, self._answer_parts = self._answer_parts, []
-        if parts:
-            await self._verify_answer(question, " ".join(parts))
+        parts, asking.parts = asking.parts, []
+        if asking.typing:
+            await self._keys_done(asking)
+        elif parts:
+            await self._answered(asking, VerifyAnswer(" ".join(parts), spoken=True))
+        elif asking.question is None:
+            self._stop_asking(asking)  # the tool call is gone, and so are the words that were still to come
 
     async def _close_turn(self, frame: TranscriptionFrame) -> None:
         """Let the context aggregator end the caller's turn when ``frame`` is not passed on.
@@ -728,99 +817,160 @@ class AutessaFirewallProcessor(FrameProcessor):
                 logger.debug(f"{self}: the caller's turn is still open")
 
     async def _handle_transcription(self, frame: TranscriptionFrame) -> None:
-        question, before = self._question, self._kept_back
+        asking, before = self._asking, self._kept_back
         self._kept_back = before or bool(frame.text.strip())
-        if question is not None:
-            if self._awaiting_answer:
-                self._answer_parts.append(frame.text)  # never passed on; verified when the turn ends
-            elif question.message is not None:
-                question.message["text"] += f" {frame.text}"  # the rest of the held message; checked with it
+        if asking is not None or self._is_last_code(frame.text):
+            if asking is not None and not asking.typing:
+                asking.parts.append(frame.text)  # never passed on; it is the answer once the turn ends
+                await self._start_answer_timer()
             await self._close_turn(frame)
-            await self._start_answer_timer()
             return
-        fields = {"text": frame.text}
-        result, d = await self._check_step("USER_INPUT", fields, can_verify=True)
-        if d.hold is None:
-            if d.proceed:
-                self._kept_back = before
-            else:
-                await self._close_turn(frame)
-            await self._finish_message(frame, fields, result, d)
-            return
-        question = await self._ask(result, message=fields)
-        await self._close_turn(frame)
-
-        async def finish() -> None:
-            final, decision = await self._after_answer(question, "USER_INPUT", result, fields)
-            await self._finish_message(frame, fields, final, decision)
-
-        self._run(finish(), "held_message")  # not awaited: the answer comes through this processor too
-
-    async def _finish_message(
-        self, frame: TranscriptionFrame, fields: dict[str, Any], result: InspectResult, d: Decision
-    ) -> None:
+        _, d = await self._check_step("USER_INPUT", text=frame.text)
         if d.proceed:
-            frame.text = _redacted(result) or fields["text"]
+            self._kept_back = before
             await self.push_frame(frame)
             return
-        if d.tombstone and self._downstream_context() is not None:
-            note: Any = {"role": "user", "content": d.tombstone}
-            await self.push_frame(LLMMessagesAppendFrame(messages=[note], run_llm=False))
+        await self._close_turn(frame)
+        await self._note(d.tombstone)
         if not self._drop_blocked:
             await self._say(d.reply)
 
+    async def _note(self, text: str | None, *, run_llm: bool = False) -> None:
+        """Put a note in the LLM's context where the caller's words would have been."""
+        if text and self._downstream_context() is not None:
+            if run_llm:
+                await self._check_downstream_context_tools()
+            note: Any = {"role": "user", "content": text}
+            await self.push_frame(LLMMessagesAppendFrame(messages=[note], run_llm=run_llm))
+
     # -- verification ------------------------------------------------------------
 
-    async def _ask(self, result: InspectResult, message: dict[str, Any] | None = None) -> _Question:
-        """Ask the caller to verify. When a question is waiting already, its answer counts for this step too."""
-        question = self._question
-        if question is None:
-            question = _Question(result, asyncio.get_running_loop().create_future(), message)
-            self._question = question
-            self._answer_parts = []
-            self._awaiting_answer = message is None  # more pieces of the held message's own turn can still come
-            await self._say((result.challenge.prompt if result.challenge else None) or DEFAULT_CHALLENGE_PROMPT)
-            await self._start_answer_timer()
-        return question
+    async def _ask_caller(self, asking: _Asking, question: VerifyQuestion) -> VerifyAnswer:
+        """Ask the caller, and wait for their next turn or the keypad. The firewall client calls it."""
+        answer: asyncio.Future[VerifyAnswer] = asyncio.get_running_loop().create_future()
+        await self._stop_answer_timer()
+        asking.question, asking.answer = question, answer
+        asking.parts, asking.keys, asking.typing, asking.left = [], "", False, False
+        self._asking = asking
+        await self._say(self._question_text(question))
+        return await answer
 
-    async def _verify_answer(self, question: _Question, answer: str) -> None:
-        """Send the caller's whole answer to the firewall, and nowhere else."""
-        question.verifying = True
-        try:
-            outcome = await asyncio.wait_for(
-                self._fw.handle_challenge(question.result, answer, spoken=True), timeout=self._timeout
-            )
-            passed, pending = outcome.passed, outcome.pending
-        except Exception as err:  # noqa: BLE001 - not verified, whatever went wrong
-            passed = pending = False
-            # Only the kind of error: its text and traceback could hold the answer.
-            kind = f"{type(err).__name__} {getattr(err, 'code', '')}".rstrip()
-            await self.push_error(f"Autessa challenge check failed: {kind}")
-        question.verifying = False
-        if pending:
+    async def _answered(self, asking: _Asking, answer: VerifyAnswer) -> None:
+        question, asking.question = asking.question, None
+        asking.keys = ""
+        if asking.left:
+            self._stop_asking(asking)
+            await self._answer_without_call(question, answer)
+        elif question is not None and asking.answer is not None and not asking.answer.done():
+            asking.answer.set_result(answer)
+
+    async def _answer_without_call(self, question: VerifyQuestion | None, answer: VerifyAnswer) -> None:
+        """The answer to a question whose tool call was cancelled, as Pipecat does when the caller speaks.
+
+        It still goes to the firewall, and only there. The model is told that they answered, not whether they passed,
+        and can make the same call again: that call is checked from the start.
+        """
+        note = _ANSWERED
+        if is_never_mind(answer.answer):
+            note = _DECLINED
+        elif question is not None:
+            try:
+                await self._fw.handle_challenge(question.challenge_id, answer.answer, spoken=bool(answer.spoken))
+            except Exception as err:  # noqa: BLE001 - not verified, whatever went wrong
+                # Only the kind of error: its text and traceback could hold the answer.
+                kind = f"{type(err).__name__} {getattr(err, 'code', '')}".rstrip()
+                await self.push_error(f"Autessa verification failed: {kind}")
+        await self._wait_for_turn_end()
+        await self._note(note, run_llm=True)
+
+    def _stop_asking(self, asking: _Asking) -> None:
+        """From now on, what the caller says is a message again."""
+        if self._asking is not asking:
             return
-        self._question, self._answer_parts, self._awaiting_answer = None, [], False
-        if passed:
-            await self._say(self._verified_message)
-        if not question.passed.done():
-            question.passed.set_result(passed)
+        self._asking = None
+        if self._leave_timer is not None:
+            self._leave_timer.cancel()
+            self._leave_timer = None
+
+    async def _done_asking(self, asking: _Asking) -> None:
+        """The question is settled. When the caller is still speaking or typing, the rest of it isn't passed on."""
+        if self._asking is not asking or asking.left:
+            return
+        asking.question = None
+        if self._caller_speaking or asking.parts or asking.keys:
+            asking.left = True
+            await self._start_answer_timer()
+        else:
+            self._stop_asking(asking)
+
+    async def _call_is_gone(self, asking: _Asking) -> None:
+        """The tool call was cancelled while its question waited. The answer can still come."""
+        if self._asking is not asking:
+            return
+        asking.left = True
+        if asking.question is not None:
+            wait = _seconds_left(asking.question)
+            self._leave_timer = asyncio.get_running_loop().call_later(wait, self._stop_asking, asking)
+        else:
+            await self._start_answer_timer()
+
+    @staticmethod
+    def _nobody_waits(asking: _Asking | None) -> None:
+        if asking is not None and asking.answer is not None and not asking.answer.done():
+            asking.answer.set_exception(RuntimeError("the call ended before the caller answered"))
+            asking.answer.exception()  # nobody may be left to read it
+
+    # -- the keypad
+
+    async def _take_key(self, asking: _Asking, key: str) -> None:
+        if asking.question is None:
+            return  # between two questions
+        asking.typing = True
+        asking.parts = []
+        if key == "*":
+            asking.keys = ""
+        elif key == "#":
+            await self._stop_answer_timer()
+            await self._keys_done(asking)
+            return
+        elif key in "0123456789":
+            asking.keys += key
+            if asking.question.methods == ["AUTHENTICATOR_CODE"] and len(asking.keys) == 6:
+                await self._stop_answer_timer()
+                await self._keys_done(asking)
+                return
+        await self._start_answer_timer(after_key=True)
+
+    async def _keys_done(self, asking: _Asking) -> None:
+        keys, asking.keys = asking.keys, ""
+        if keys:
+            self._last_code = keys, asyncio.get_running_loop().time() + KEYPAD_ECHO
+            await self._answered(asking, VerifyAnswer(keys, spoken=False))
+        else:
+            asking.typing = False  # nothing was entered: they may as well say it
+
+    def _is_last_code(self, text: str) -> bool:
+        """Whether a transcript is the code from the keypad, as Pipecat's ``DTMFAggregator`` sends it."""
+        code, until = self._last_code
+        if not code:
+            return False
+        if asyncio.get_running_loop().time() > until:
+            self._last_code = "", 0.0
+            return False
+        return code in "".join(c for c in text if c.isdigit())
 
     # -- the bot's reply -----------------------------------------------------------
 
     async def _release_output(self) -> None:
         held, text = self._held, "".join(self._text)
         self._held, self._text, self._holding = [], [], False
-        if not text.strip():
-            for f in held:
-                await self.push_frame(f)
-            return
-        result, d = await self._check_step("FINAL_RESPONSE", {"text": text})
-        instead = _redacted(result) if d.proceed else d.reply or self._blocked_message
-        if instead is not None:
-            if not d.proceed and self._drop_blocked:
-                instead = ""
-            end = [f for f in held[1:] if isinstance(f, LLMFullResponseEndFrame)]
-            held = [held[0], *([LLMTextFrame(instead)] if instead else []), *end]
+        if text.strip():
+            result, d = await self._check_step("FINAL_RESPONSE", text=text)
+            if not d.proceed:
+                silent = self._drop_blocked and result.action != "REDACT"
+                instead = [] if silent else [LLMTextFrame(d.reply or self._blocked_message)]
+                end = [f for f in held[1:] if isinstance(f, LLMFullResponseEndFrame)]
+                held = [held[0], *instead, *end]
         for f in held:
             await self.push_frame(f)
 
@@ -844,9 +994,9 @@ class AutessaFirewallProcessor(FrameProcessor):
     async def _check_voice(self, pcm: bytes, rate: int, channels: int) -> None:
         # Nothing to stop here: the firewall keeps the result for the next protected tool.
         if rate == 16000 and channels == 1:
-            await self._inspect("VOICE", audio_b64=pcm, audio_format="pcm16_16k")
+            await self._check_step("VOICE", audio_b64=pcm, audio_format="pcm16_16k")
         else:
-            await self._inspect("VOICE", audio_b64=_wav(pcm, rate, channels), audio_format="wav")
+            await self._check_step("VOICE", audio_b64=_wav(pcm, rate, channels), audio_format="wav")
 
     # -- tool calls ----------------------------------------------------------
 
@@ -873,25 +1023,28 @@ class AutessaFirewallProcessor(FrameProcessor):
         1. The call is checked as ``TOOL_CALL``. When it is stopped, the
            handler doesn't run and the model gets the firewall's short text as
            the tool's result.
-        2. When an admin must approve the call, that text says so. The same
-           call runs once it is approved and the model makes it again in this
-           conversation.
+        2. When something has to be taken out of the arguments, the handler
+           gets them without it, in ``params.arguments``. The LLM's context
+           and Pipecat's frames then have the call that way too.
         3. When the caller must verify, the bot asks and the call waits. The
-           answer goes only to the firewall. If it passes, the call is checked
-           again and only the new answer counts.
+           answer goes only to the firewall. After it, the call is checked
+           again and only that check counts.
         4. Each result the handler sends to ``params.result_callback`` is
            checked as ``TOOL_RESULT``. The model gets the firewall's text
-           instead of a stopped one, and the masked text when there is one.
+           instead of a stopped one. A result can wait until the caller has
+           verified: it is kept in memory, and the same call made again gets
+           it without running the handler a second time.
 
         Verification needs this processor to hear the person, so wrap with
         the ``check="input"`` (or ``"both"``) processor. The answer is a new
         turn, and Pipecat cancels a tool call when the user starts speaking:
         register a tool that may ask to verify with
         ``cancel_on_interruption=False`` so it waits. A call cancelled while
-        it waits never runs; the answer still goes only to the firewall.
+        it waits never runs. The answer still goes only to the firewall, and
+        the model is told that it can make the same call again.
 
-        The settings below can only add protection. When your policy has a
-        setting for the tool, the policy's is used.
+        The settings below can only add protection: the agent's config comes
+        first.
 
         Args:
             handler: The function handler. Leave it out to use the settings
@@ -909,63 +1062,190 @@ class AutessaFirewallProcessor(FrameProcessor):
             return handler
         if not callable(handler):
             raise TypeError("protect_tool needs the function handler you pass to register_function.")
-        settings = {
-            "tool_server": self._tool_server,
-            "tool_type": tool_type,
-            "tool_gated": tool_gated,
-            "tool_disclosure": tool_disclosure,
+        settings: dict[str, Any] = {
+            "tool_type": tool_type, "tool_gated": tool_gated, "tool_disclosure": tool_disclosure
         }
 
         @functools.wraps(handler)
         async def protected(params: Any) -> None:
             name = str(getattr(params, "function_name", None) or getattr(handler, "__name__", "tool"))
-            tool = {"tool_name": name, **{k: v for k, v in settings.items() if v is not None}}
-            refusal = await self._check_tool_call(tool, _jsonable(dict(getattr(params, "arguments", None) or {})))
-            if refusal is not None:
-                await self._wait_for_turn_end()
-                await params.result_callback(refusal)
-                return
-            await handler(_with_result_callback(params, self._checked_result_callback(tool, params.result_callback)))
+            server = self._tool_server.get(name) if isinstance(self._tool_server, Mapping) else self._tool_server
+            about = {**self._about(), **{k: v for k, v in {"tool_server": server, **settings}.items() if v is not None}}
+            await _ToolCall(self, handler, params, name, about).run()
 
         protected._autessa_protected = True  # type: ignore[attr-defined]
         return protected
-
-    async def _check_tool_call(self, tool: dict[str, Any], args: Any) -> str | None:
-        """Check a tool call. Returns what the model gets instead of running it, or None to run it."""
-        fields = {**tool, "args": args}
-        result, d = await self._check_step("TOOL_CALL", fields, can_verify=True, can_approve=True)
-        if tool["tool_name"] in self.withheld_tools:
-            return _STOPPED_TOOL["TOOL_CALL"]  # the model was never offered it
-        if d.hold is not None and d.hold.kind == "VERIFY":
-            question = await self._ask(result)
-            result, d = await self._after_answer(question, "TOOL_CALL", result, fields, can_approve=True)
-        return None if d.proceed else d.tool_result or _STOPPED_TOOL["TOOL_CALL"]
-
-    def _checked_result_callback(self, tool: dict[str, Any], result_callback: Any) -> Any:
-        """``result_callback`` with each result checked as TOOL_RESULT first."""
-
-        async def checked(result: Any, *, properties: Any = None) -> None:
-            if result is not None:
-                verdict, d = await self._check_step("TOOL_RESULT", {**tool, "result": _jsonable(result)})
-                if d.proceed:
-                    result = _redacted(verdict) or result
-                else:
-                    result = d.tool_result or _STOPPED_TOOL["TOOL_RESULT"]
-            await self._wait_for_turn_end()
-            if properties is None:
-                await result_callback(result)
-            else:
-                await result_callback(result, properties=properties)
-
-        return checked
 
     async def cleanup(self) -> None:
         for task in list(self._tasks):
             await self.cancel_task(task)
         self._answer_timer = None
-        question, self._question = self._question, None
-        if question is not None and not question.passed.done():
-            question.passed.set_result(False)  # no answer: a tool call that waits is stopped
+        asking = self._asking
+        if asking is not None:
+            self._nobody_waits(asking)  # no answer: a tool call that waits is stopped
+            self._stop_asking(asking)
         await super().cleanup()
         if self._owns_firewall:
             await self._fw.aclose()
+
+
+class _ToolCall:
+    """One call of a protected handler."""
+
+    def __init__(
+        self, processor: AutessaFirewallProcessor, handler: ToolHandler, params: Any, name: str, about: Any
+    ) -> None:
+        self._processor = processor
+        self._handler = handler
+        self._params = params
+        self._name = name
+        self._about: CheckOptions = about
+        self._asked_for: dict[str, Any] = _jsonable(dict(getattr(params, "arguments", None) or {}))
+        self._args = self._asked_for
+        self._asking = _Asking()
+        self._last: tuple[str, InspectResult] | None = None
+        self._result: asyncio.Future[tuple[Any, Any]] = asyncio.get_running_loop().create_future()
+        self._given = asyncio.Event()  # the model has the result
+        self._over = False
+        self._task: asyncio.Task[None] | None = None
+
+    async def run(self) -> None:
+        processor = self._processor
+        ask = processor._ask
+        if ask is None and processor._check != "output":
+            ask = functools.partial(processor._ask_caller, self._asking)
+        try:
+            done = await processor._fw.run_tool(
+                processor.session_id,
+                self._name,
+                self._asked_for,
+                self._run_handler,
+                ask=ask,
+                fail_open=processor._fail_open,
+                on_verdict=self._seen,
+                **self._about,
+            )
+            await processor._done_asking(self._asking)
+            self._keep(done.args)
+            await self._report(done)
+            given = done.result._original if isinstance(done.result, _Output) else done.result
+            _, properties = self._result.result() if self._result.done() else (None, None)
+            await processor._wait_for_turn_end()
+            await self._give(given if done.ok else done.text, properties)
+            self._over = True
+            self._given.set()
+            if self._task is not None:
+                await self._task  # what the handler still does after giving its result
+        except _NoResult:
+            await processor._done_asking(self._asking)
+        except asyncio.CancelledError:
+            await processor._call_is_gone(self._asking)
+            raise
+        finally:
+            self._over = True
+            if self._task is not None and not self._task.done():
+                self._task.cancel()
+                await asyncio.wait({self._task})
+
+    async def _seen(self, result: InspectResult, phase: str) -> None:
+        self._last = phase, result
+        await self._processor._call_event_handler("on_result", phase, result)
+
+    async def _report(self, done: ToolRun) -> None:
+        processor = self._processor
+        if done.error is not None:
+            await processor._report_failure("TOOL_RESULT" if done.ran else "TOOL_CALL", done.error)
+        elif not done.ok and self._last is not None:
+            await processor._call_event_handler("on_blocked", *self._last)
+        original = done.result._original if isinstance(done.result, _Output) else done.result
+        await processor._call_event_handler("on_tool_run", self._name, dataclasses.replace(done, result=original))
+
+    async def _run_handler(self, allowed: dict[str, Any]) -> _Output:
+        await self._processor._done_asking(self._asking)
+        self._keep(allowed)
+        params = self._with(arguments=allowed, result_callback=self._take_result)
+        self._task = asyncio.ensure_future(self._handler(params))
+        either: set[asyncio.Future[Any]] = {self._task, self._result}
+        await asyncio.wait(either, return_when=asyncio.FIRST_COMPLETED)
+        if self._result.done():
+            return _output(self._result.result()[0])
+        self._task.result()  # raises what the handler raised
+        raise _NoResult
+
+    def _with(self, **changes: Any) -> Any:
+        """A copy of Pipecat's ``FunctionCallParams`` with some of it changed."""
+        if dataclasses.is_dataclass(self._params) and not isinstance(self._params, type):
+            return dataclasses.replace(self._params, **changes)
+        params = copy.copy(self._params)
+        for name, value in changes.items():
+            setattr(params, name, value)
+        return params
+
+    def _keep(self, used: dict[str, Any]) -> None:
+        """Put changed arguments everywhere Pipecat keeps the call, so what was taken out is gone from there."""
+        self._args = used
+        if _same(used, self._asked_for):
+            return
+        shared = self._params.arguments
+        if isinstance(shared, dict):  # Pipecat's own frames about this call have the same object
+            shared.clear()
+            shared.update(copy.deepcopy(used))
+        for message in getattr(getattr(self._params, "context", None), "messages", None) or []:
+            for call in (message.get("tool_calls") or []) if isinstance(message, dict) else []:
+                if call.get("id") == self._params.tool_call_id:
+                    call["function"]["arguments"] = json.dumps(used, ensure_ascii=False)
+
+    async def _give(self, result: Any, properties: Any) -> None:
+        if properties is None:
+            await self._params.result_callback(result)
+        else:
+            await self._params.result_callback(result, properties=properties)
+
+    async def _take_result(self, result: Any, *, properties: Any = None) -> None:
+        """The ``result_callback`` the handler gets."""
+        final = getattr(properties, "is_final", True)
+        if final and not self._over:
+            if self._result.done():
+                return  # Pipecat takes one result for a call
+            self._result.set_result((result, properties))
+            await self._given.wait()
+            return
+        # A report on the way, or a result after the handler has ended.
+        checked = await self._check_now(result, keep=final)
+        await self._processor._wait_for_turn_end()
+        await self._give(checked, properties)
+
+    async def _check_now(self, result: Any, *, keep: bool) -> Any:
+        """What the model gets for a result that comes outside of the call itself. Nobody is asked for it."""
+        processor, output = self._processor, _output(result)
+        fw, args = processor._fw, copy.deepcopy(self._args)
+
+        async def check() -> InspectResult:
+            verdict = await fw.check_tool_result(processor.session_id, self._name, output, args=args, **self._about)
+            await self._seen(verdict, "TOOL_RESULT")
+            return verdict
+
+        try:
+            checked = await fw.check_with_verification(check)
+        except Exception as err:  # noqa: BLE001 - whatever went wrong, the result wasn't cleared
+            if await processor._report_failure("TOOL_RESULT", err):
+                return result
+            waits, text, not_kept = True, UNCHECKED_RESULT, UNCHECKED_RESULT
+        else:
+            if checked.decision.proceed:
+                return result
+            await processor._call_event_handler("on_blocked", "TOOL_RESULT", checked.verdict)
+            cant = checked.verdict.cant_verify
+            waits = checked.verdict.action == "VERIFY_FIRST" and (
+                cant is None or cant.code not in ("NO_SUBJECT", "NO_METHOD")
+            )
+            text, not_kept = checked.decision.tool_result or UNCHECKED_RESULT, RESULT_NOT_KEPT
+        if keep and waits:
+            call = WaitingCall(
+                conversation_id=processor.session_id, tool_name=self._name, args=args,
+                subject_id=self._about.get("subject_id"), firewall_id=processor.firewall_id,
+                tool_server=self._about.get("tool_server"),
+            )
+            if not fw.waiting.keep(call, output):
+                return not_kept
+        return text
