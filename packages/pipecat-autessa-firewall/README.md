@@ -51,7 +51,7 @@ Needs Pipecat 1.15 or later; tested with v1.15.0 and v1.18.0. Maintained by Aute
    $env:AUTESSA_API_KEY = "<your Autessa key>"
    ```
 
-   An API key needs the `AAF_SESSION_START` permission, unless you sign session ids on your own server
+   An API key needs the `AAF_INSPECT` permission to run checks, and `AAF_SESSION_START` too unless you sign session ids on your own server
    (see [Conversations](#conversations)).
 
 3. **Say which agent this is.** In Autessa, create an external agent under AI Application Firewall. You get its

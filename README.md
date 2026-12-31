@@ -140,7 +140,7 @@ Which key each package needs:
 
 | Package | Key |
 |---|---|
-| `pipecat-autessa-firewall` | A developer key, or an API key with the `AAF_SESSION_START` permission (not needed when you sign session ids with `AUTESSA_SESSION_SECRET`) |
+| `pipecat-autessa-firewall` | A developer key, or an API key with the `AAF_INSPECT` and `AAF_SESSION_START` permissions (the second isn't needed when you sign session ids with `AUTESSA_SESSION_SECRET`) |
 | `pipecat-autessa-redact` | A developer key |
 | `pipecat-autessa-evals` | A developer key |
 | `pipecat-autessa-cards` | An API key with "Pay with Agent Cards", and an Agent Card bound to that key |
@@ -357,7 +357,7 @@ Your event handlers get the SDK's `InspectResult`. The fields you will use:
 #### Key, permissions and limits
 
 - A developer key works. Set `AUTESSA_API_KEY` or pass `api_key=`.
-- An API key needs the `AAF_SESSION_START` permission, to start a signed session for each call. Without it, set `AUTESSA_SESSION_SECRET` to sign on your own server.
+- An API key needs the `AAF_INSPECT` permission to run checks, and `AAF_SESSION_START` to start a signed session for each call. Without `AAF_SESSION_START`, set `AUTESSA_SESSION_SECRET` to sign on your own server.
 - The processor gets the signed session when the call starts, so the first turn doesn't wait for it.
 - A check takes at most `timeout` seconds (30 by default), a second try included.
 - A caller has a limited number of tries to verify. After that they are locked out for a while (`cant_verify.until`).
@@ -971,7 +971,7 @@ The packages above call these Autessa features. This is a short tour; each SDK p
 
 **Verifying** asks the person to prove who they are: today's word, a passphrase or an authenticator code. After a limited number of tries they are locked out for a while.
 
-**Key.** A developer key, or an API key with the `AAF_SESSION_START` permission.
+**Key.** A developer key, or an API key with the `AAF_INSPECT` and `AAF_SESSION_START` permissions.
 
 ### SecurePass (call recording redaction)
 
@@ -1098,7 +1098,7 @@ Every Autessa SDK and integration connects to the Autessa platform with an Autes
 | Python | `pip install autessa-cdk` | `autessa-cdk diff --stage dev`, then `autessa-cdk deploy --stage dev` |
 | TypeScript | `npm install @autessa/cdk` | `npx autessa-cdk diff --stage dev`, then `npx autessa-cdk deploy --stage dev` |
 | Java (Maven) | `com.autessa:autessa-cdk` and the plugin `com.autessa:autessa-cdk-maven-plugin` | `mvn autessa-cdk:diff -Dautessa.stage=dev`, then `mvn autessa-cdk:deploy -Dautessa.stage=dev` |
-| Java (Gradle) | `id("com.autessa.cdk") version "0.2.1"` and `com.autessa:autessa-cdk` | `gradle autessaDiff -Pautessa.stage=dev`, then `gradle autessaDeploy -Pautessa.stage=dev` |
+| Java (Gradle) | `id("com.autessa.cdk") version "0.5.0"` and `com.autessa:autessa-cdk` | `gradle autessaDiff -Pautessa.stage=dev`, then `gradle autessaDeploy -Pautessa.stage=dev` |
 
 Docs per language: [Python](https://github.com/Autessa-Inc/autessa-python/tree/main/packages/autessa-cdk), [TypeScript](https://github.com/Autessa-Inc/autessa-js/tree/main/packages/cdk), [Java](https://github.com/Autessa-Inc/autessa-java/tree/main/autessa-cdk). A complete project to start from: [autessa-cdk-sample](https://github.com/Autessa-Inc/autessa-cdk-sample). In CI: [autessa-deploy-action](https://github.com/Autessa-Inc/autessa-deploy-action) for TypeScript and Java projects; for Python, run `autessa-cdk diff --stage dev`, then `autessa-cdk deploy --stage dev --yes` in your workflow (`--yes` because CI has no terminal to confirm the deploy in).
 
